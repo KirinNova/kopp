@@ -134,3 +134,18 @@ allow vendor_qti device lnk_file { read getattr }
 
 # 12. NFC HAL access to /dev/nq-nci
 allow hal_nfc_default device chr_file { open read write ioctl getattr }
+# 13. VoLTE/IMS, netmgrd netlink_route_socket, port-bridge wwan0at0, mdm_helper & QTI telephony AIDL
+allow vendor_ims sysfs dir { search getattr open read }
+allow vendor_ims sysfs file { open read getattr }
+allow vendor_ims sysfs lnk_file { read getattr }
+allow vendor_ims device chr_file { open read write ioctl getattr }
+allow vendor_ims device lnk_file { read getattr }
+allow vendor_netmgrd vendor_netmgrd netlink_route_socket { nlmsg nlmsg_read nlmsg_write }
+allowxperm vendor_netmgrd vendor_netmgrd netlink_route_socket nlmsg 0x0010-0x007f
+allow vendor_port-bridge device chr_file { open read write ioctl getattr }
+allow vendor_port-bridge device lnk_file { read getattr }
+allow vendor_mdm_helper vendor_mdm_helper capability { dac_read_search dac_override }
+allow vendor_qtelephony default_android_service service_manager { find }
+allow vendor_dataservice_app default_android_service service_manager { find }
+allow radio default_android_service service_manager { find }
+allow system_server default_android_service service_manager { find }

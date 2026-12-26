@@ -1491,7 +1491,9 @@ def patch_mhi_pci_alioth_sdx55(src: Path) -> None:
         "\t\tbreak;\n"
         "\tcase MHI_CB_EE_MISSION_MODE:\n"
         "\t\tWRITE_ONCE(alioth_sdx_online, true);\n"
-        "\t\tpm_runtime_allow(&pdev->dev);\n"
+        "\t\t/* Keep SDX55M awake in M0/D0 on alioth; M3 runtime autosuspend resets modem */\n"
+        "\t\tif (!of_machine_is_compatible(\"xiaomi,alioth\"))\n"
+        "\t\t\tpm_runtime_allow(&pdev->dev);\n"
         "\t\tbreak;\n"
     )
     if cb_sys_anchor not in pg:

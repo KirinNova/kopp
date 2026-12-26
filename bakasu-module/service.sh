@@ -112,7 +112,8 @@ fi
     KS_STAGE=/dev/alioth_sdx55_ks
     KS_WORK=/dev/alioth_sdx55_work
 
-    if [ "$(getprop init.svc.vendor.qrtr-ns 2>/dev/null)" = "running" ]; then
+    _qrtr_svc=$(getprop init.svc.vendor.qrtr-ns 2>/dev/null || echo "")
+    if [ -n "$_qrtr_svc" ] && [ "$_qrtr_svc" != "stopped" ]; then
         setprop ctl.stop vendor.qrtr-ns 2>/dev/null || true
     fi
 
@@ -232,10 +233,16 @@ fi
                 chmod 0660 /dev/esoc-0 2>/dev/null || true
             fi
 
-            # Restart vendor radio/QMI daemons so libmdmdetect + qcrild re-probe ONLINE SDX55M over QRTR_MHI
-            for _svc in vendor.pd_mapper vendor.per_mgr vendor.netmgrd vendor.dataqti \
+            # Re-assert PCIe devices awake (D0/M0) after SDX55M enters Mission Mode
+            for _pdev in /sys/bus/pci/devices/*; do
+                [ -w "$_pdev/power/control" ] && echo on > "$_pdev/power/control" 2>/dev/null || true
+            done
+
+            # Restart vendor radio/QMI/IMS daemons so libmdmdetect + qcrild + imsdatadaemon re-probe ONLINE SDX55M
+            # (omit vendor.dataqti which requires /dev/ipa and crash-loops on mainline)
+            for _svc in vendor.pd_mapper vendor.per_mgr vendor.netmgrd vendor.port-bridge \
                         vendor.qcrild vendor.qcrild2 vendor.ril-daemon \
-                        vendor.imsqmidaemon vendor.imsdatadaemon; do
+                        vendor.imsqmidaemon vendor.imsdatadaemon vendor.ims_rtp_daemon; do
                 if [ -n "$(getprop "init.svc.$_svc" 2>/dev/null)" ]; then
                     setprop ctl.restart "$_svc" 2>/dev/null || true
                     echo "restarted $_svc" >> "$KS_LOG"

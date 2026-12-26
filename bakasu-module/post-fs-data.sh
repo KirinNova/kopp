@@ -252,9 +252,10 @@ fi
 
 # 5b. Stop legacy userspace qrtr-ns (Linux 6.18 CONFIG_QRTR=y runs in-kernel qrtr_ns)
 # and load embedded mhi_pci_generic.ko AFTER sbl1.mbn is staged so SDX55M probes once cleanly
-if [ "$(getprop init.svc.vendor.qrtr-ns 2>/dev/null)" = "running" ]; then
+_qrtr_svc=$(getprop init.svc.vendor.qrtr-ns 2>/dev/null || echo "")
+if [ -n "$_qrtr_svc" ] && [ "$_qrtr_svc" != "stopped" ]; then
     setprop ctl.stop vendor.qrtr-ns 2>/dev/null || true
-    echo "Stopped legacy vendor.qrtr-ns (in-kernel qrtr_ns active)" >> "$LOG"
+    echo "Stopped legacy vendor.qrtr-ns (was $_qrtr_svc; in-kernel qrtr_ns active)" >> "$LOG"
 fi
 if [ ! -d /sys/bus/pci/drivers/mhi-pci-generic ] && [ -r "$FW_STAGE/qcom/sdx55m/sbl1.mbn" ]; then
     SCRIPT_DIR="${0%/*}"
@@ -293,12 +294,35 @@ fi
 NETMGR_ORIG=/vendor/etc/data/netmgr_config.xml
 NETMGR_STAGE=/dev/alioth_netmgr_config.xml
 if [ -r "$NETMGR_ORIG" ] && ! grep -q " $NETMGR_ORIG " /proc/mounts 2>/dev/null; then
-    sed         -e 's/rmnet_perf="[^"]*"/rmnet_perf="0"/g'         -e 's/rmnet_shs="[^"]*"/rmnet_shs="0"/g'         -e 's/kfc_mode="[^"]*"/kfc_mode="0"/g'         -e 's/kfc_qmap="[^"]*"/kfc_qmap="0"/g'         -e 's/rsc="[^"]*"/rsc="0"/g'         -e 's/rsb="[^"]*"/rsb="0"/g'         -e 's/mhip="[^"]*"/mhip="0"/g'         -e 's/dataformat_dl_gro_enabled="[^"]*"/dataformat_dl_gro_enabled="0"/g'         -e 's/dataformat_ul_gso_enabled="[^"]*"/dataformat_ul_gso_enabled="0"/g'         -e 's/qos_via_idl="[^"]*"/qos_via_idl="0"/g'         -e 's/dataformat_agg_dl_pkt="[^"]*"/dataformat_agg_dl_pkt="1"/g'         -e 's/dataformat_agg_dl_size="[^"]*"/dataformat_agg_dl_size="4096"/g'         -e 's/dataformat_dl_data_aggregation_protocol="[^"]*"/dataformat_dl_data_aggregation_protocol="5"/g'         -e 's/dataformat_ul_data_aggregation_protocol="[^"]*"/dataformat_ul_data_aggregation_protocol="5"/g'         "$NETMGR_ORIG" > "$NETMGR_STAGE" 2>/dev/null
+    sed \
+        -e 's/\(name="kfc_mode"[^>]*>\)[^<]*\(<\/data>\)/\10\2/g' \
+        -e 's/\(name="kfc_qmap"[^>]*>\)[^<]*\(<\/data>\)/\10\2/g' \
+        -e 's/\(name="dataformat_agg_dl_pkt"[^>]*>\)[^<]*\(<\/data>\)/\11\2/g' \
+        -e 's/\(name="dataformat_agg_dl_size"[^>]*>\)[^<]*\(<\/data>\)/\14096\2/g' \
+        -e 's/\(name="dataformat_agg_ul_pkt"[^>]*>\)[^<]*\(<\/data>\)/\10\2/g' \
+        -e 's/\(name="dataformat_agg_ul_size"[^>]*>\)[^<]*\(<\/data>\)/\10\2/g' \
+        -e 's/\(name="dataformat_agg_ul_time"[^>]*>\)[^<]*\(<\/data>\)/\10\2/g' \
+        -e 's/\(name="dataformat_agg_ul_features"[^>]*>\)[^<]*\(<\/data>\)/\10\2/g' \
+        -e 's/\(name="dataformat_dl_data_aggregation_protocol"[^>]*>\)[^<]*\(<\/data>\)/\15\2/g' \
+        -e 's/\(name="dataformat_ul_data_aggregation_protocol"[^>]*>\)[^<]*\(<\/data>\)/\15\2/g' \
+        -e 's/\(name="dataformat_dl_gro_enabled"[^>]*>\)[^<]*\(<\/data>\)/\10\2/g' \
+        -e 's/\(name="dataformat_ul_gso_enabled"[^>]*>\)[^<]*\(<\/data>\)/\10\2/g' \
+        -e 's/\(name="rsc"[^>]*>\)[^<]*\(<\/data>\)/\10\2/g' \
+        -e 's/\(name="rsb"[^>]*>\)[^<]*\(<\/data>\)/\10\2/g' \
+        -e 's/\(name="mhip"[^>]*>\)[^<]*\(<\/data>\)/\10\2/g' \
+        -e 's/\(name="rmnet_perf"[^>]*>\)[^<]*\(<\/data>\)/\10\2/g' \
+        -e 's/\(name="rmnet_shs"[^>]*>\)[^<]*\(<\/data>\)/\10\2/g' \
+        -e 's/\(name="dl_marker_enabled"[^>]*>\)[^<]*\(<\/data>\)/\10\2/g' \
+        -e 's/\(name="low_latency_filters"[^>]*>\)[^<]*\(<\/data>\)/\10\2/g' \
+        -e 's/\(name="qos_via_idl"[^>]*>\)[^<]*\(<\/data>\)/\10\2/g' \
+        "$NETMGR_ORIG" > "$NETMGR_STAGE" 2>/dev/null
     if [ -s "$NETMGR_STAGE" ]; then
         chmod 0644 "$NETMGR_STAGE" 2>/dev/null || true
         chcon u:object_r:vendor_configs_file:s0 "$NETMGR_STAGE" 2>/dev/null || chcon u:object_r:vendor_file:s0 "$NETMGR_STAGE" 2>/dev/null || true
-        if mount -o bind,ro "$NETMGR_STAGE" "$NETMGR_ORIG" 2>>"$LOG"; then
-            echo "Bind-mounted patched netmgr_config.xml (QMAP v5 basic mode)" >> "$LOG"
+        if cmp -s "$NETMGR_ORIG" "$NETMGR_STAGE" 2>/dev/null; then
+            echo "WARN: netmgr_config.xml sed produced no changes" >> "$LOG"
+        elif mount -o bind,ro "$NETMGR_STAGE" "$NETMGR_ORIG" 2>>"$LOG"; then
+            echo "Bind-mounted patched netmgr_config.xml (QMAP v5 basic mode, XML tags updated)" >> "$LOG"
         fi
     fi
 fi
