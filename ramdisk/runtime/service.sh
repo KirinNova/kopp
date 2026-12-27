@@ -132,6 +132,26 @@ fi
         done
     fi
 
+    # Fallback insmod for out-of-tree Spectra 480 CamX (camera.ko) if post-fs-data missed firmware_mnt
+    if [ ! -d /sys/module/camera ]; then
+        mkdir -p /dev/alioth_fw 2>/dev/null || true
+        for _icp in /vendor/firmware/CAMERA_ICP.elf /vendor/firmware_mnt/image/CAMERA_ICP.elf /vendor/firmware/CAMERA_ICP_170.elf; do
+            if [ -r "$_icp" ]; then
+                ln -sf "$_icp" /dev/alioth_fw/CAMERA_ICP.elf 2>/dev/null || true
+                break
+            fi
+        done
+        [ -w /sys/module/firmware_class/parameters/path ] && \
+            echo /dev/alioth_fw > /sys/module/firmware_class/parameters/path 2>/dev/null || true
+        SCRIPT_DIR="${0%/*}"
+        for cam_ko in "$SCRIPT_DIR/camera.ko" /alioth_payload/camera.ko /data/adb/modules/alioth_ack618/camera.ko; do
+            if [ -r "$cam_ko" ]; then
+                insmod "$cam_ko" 2>>"$LOG" && echo "service.sh loaded $cam_ko" >> "$LOG"
+                break
+            fi
+        done
+    fi
+
     for _m in $(seq 1 60); do
         [ -c /dev/wwan0firehose0 ] && break
         sleep 1

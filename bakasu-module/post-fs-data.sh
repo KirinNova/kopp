@@ -271,6 +271,27 @@ if [ ! -d /sys/bus/pci/drivers/mhi-pci-generic ] && [ -r "$FW_STAGE/qcom/sdx55m/
     done
 fi
 
+# 5c. Stage CAMERA_ICP.elf firmware and load embedded CamX camera.ko (Spectra 480 + flash trigger)
+for icp_fw in /vendor/firmware/CAMERA_ICP.elf /vendor/firmware_mnt/image/CAMERA_ICP.elf /vendor/firmware/CAMERA_ICP_170.elf; do
+    if [ -r "$icp_fw" ]; then
+        ln -sf "$icp_fw" "$FW_STAGE/CAMERA_ICP.elf" 2>/dev/null || true
+        break
+    fi
+done
+if [ ! -d /sys/module/camera ]; then
+    SCRIPT_DIR="${0%/*}"
+    for cam_ko in "$SCRIPT_DIR/camera.ko" /data/adb/modules/alioth_ack618/camera.ko; do
+        if [ -r "$cam_ko" ]; then
+            if insmod "$cam_ko" 2>>"$LOG"; then
+                echo "Loaded embedded $cam_ko (Spectra 480 CamX)" >> "$LOG"
+            else
+                echo "WARN: insmod $cam_ko failed (rc=$?)" >> "$LOG"
+            fi
+            break
+        fi
+    done
+fi
+
 # Ensure esoc/subsys sysfs nodes are world-readable for modem/wifi/GNSS daemons
 for sdir in /sys/bus/esoc/devices/esoc* /sys/bus/msm_subsys/devices/subsys*; do
     [ -d "$sdir" ] || continue

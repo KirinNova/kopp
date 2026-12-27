@@ -75,6 +75,11 @@ allow hal_camera_default sysfs_leds dir { search getattr open read }
 allow hal_camera_default sysfs_leds file { open read write getattr }
 allow cameraserver sysfs_leds file { open read write getattr }
 allow system_server sysfs_leds file { open read write getattr }
+allow hal_camera_default video_device chr_file { open read write ioctl map getattr }
+allow hal_camera_default dmabuf_system_heap_device chr_file { open read write ioctl getattr }
+allow hal_camera_default dmabuf_system_heap_device lnk_file { read getattr }
+allow hal_camera_default ion_device chr_file { open read write ioctl getattr }
+allow hal_camera_default device lnk_file { read getattr }
 
 # 8. Kernel direct firmware loading under SELinux Enforcing
 # (/vendor/firmware_mnt vfat uid=1000 fmask=0337, /vendor/firmware, /vendor/bt_firmware, /dev/alioth_fw)

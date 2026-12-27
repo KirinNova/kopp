@@ -150,6 +150,7 @@ cp "$DTS_DIR/sm8250.dtsi" "$DTS_DIR/sm8250-android-soc.dtsi"
 sed -i 's/^	soc: soc@0 {/	soc: soc {/' "$DTS_DIR/sm8250-android-soc.dtsi"
 sed -i 's/usb_1_dwc3: usb@a600000 {/usb_1_dwc3: dwc3@a600000 {/' "$DTS_DIR/sm8250-android-soc.dtsi"
 cp "$REPO_ROOT/dts/alioth-dtbo-stubs.dtsi" "$DTS_DIR/"
+cp "$REPO_ROOT/dts/alioth-camera.dtsi" "$DTS_DIR/"
 cp "$REPO_ROOT/dts/sm8250-xiaomi-alioth-ack618.dts" "$DTS_DIR/"
 cp "$REPO_ROOT/dts/sm8250-xiaomi-alioth-ack618-console.dts" "$DTS_DIR/"
 
@@ -338,6 +339,33 @@ if [ "${DTB_ONLY:-0}" != "1" ]; then
       ;;
   esac
   echo "Verified msm_kgsl.ko: vermagic=$KGSL_VERMAGIC depends=(none)"
+
+  echo "=== [2b/3] Building out-of-tree ext-camera (camera.ko) against vmlinux.symvers ==="
+  CAM_BUILD="$OUT/ext-camera"
+  rm -rf "$CAM_BUILD"
+  mkdir -p "$CAM_BUILD"
+  cp -a "$SRC/psyche/external/ext-camera/." "$CAM_BUILD/"
+  make -C "$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "${LD_ARGS[@]}" \
+    M="$CAM_BUILD" \
+    -j"$(nproc)" modules
+  "$STRIP_BIN" --strip-debug -o "$DIST/camera.ko" "$CAM_BUILD/camera.ko"
+  if [ -f "$OUT/certs/signing_key.pem" ] && [ -f "$OUT/certs/signing_key.x509" ] && [ -x "$OUT/scripts/sign-file" ]; then
+    "$OUT/scripts/sign-file" sha256 "$OUT/certs/signing_key.pem" "$OUT/certs/signing_key.x509" "$DIST/camera.ko"
+  fi
+  CAM_DEPS="$(modinfo -F depends "$DIST/camera.ko" || true)"
+  if [ -n "$CAM_DEPS" ]; then
+    echo "ERROR: camera.ko has unexpected module dependencies: $CAM_DEPS" >&2
+    exit 1
+  fi
+  CAM_VERMAGIC="$(modinfo -F vermagic "$DIST/camera.ko" || true)"
+  case "$CAM_VERMAGIC" in
+    "$EXPECTED_KERNEL_RELEASE"*) ;;
+    *)
+      echo "ERROR: camera.ko vermagic '$CAM_VERMAGIC' does not match '$EXPECTED_KERNEL_RELEASE'" >&2
+      exit 1
+      ;;
+  esac
+  echo "Verified camera.ko: vermagic=$CAM_VERMAGIC depends=(none)"
 
   echo "=== [3/3] Relinking Console simpledrm+fbcon Image (embedded hardened console DTB) ==="
   render_dtb_inc "$DIST/sm8250-xiaomi-alioth-ack618-console.dtb"

@@ -113,7 +113,7 @@ def parse_newc_cpio(raw):
     return entries
 
 
-def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path, kgsl_ko_path=None, mhi_ko_path=None):
+def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path, kgsl_ko_path=None, mhi_ko_path=None, camera_ko_path=None):
     """Rename stock /init -> /init.stock, install static alioth-init-wrap as /init,
     optionally embed /msm_kgsl.ko at ramdisk root, and pack payload_dir into /alioth_payload/."""
     payload_root = Path(payload_dir)
@@ -158,6 +158,15 @@ def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path, kgsl_ko_path
         mhi_bytes = mp.read_bytes()
         if mhi_bytes[:4] != b"\x7fELF":
             raise SystemExit(f"{mhi_ko_path}: not a valid ELF kernel module")
+
+    camera_bytes = None
+    if camera_ko_path:
+        cp = Path(camera_ko_path)
+        if not cp.is_file():
+            raise SystemExit(f"ext-camera module not found: {camera_ko_path}")
+        camera_bytes = cp.read_bytes()
+        if camera_bytes[:4] != b"\x7fELF":
+            raise SystemExit(f"{camera_ko_path}: not a valid ELF kernel module")
 
     was_gzip = gzip_magic(ramdisk)
     raw_cpio = gzip.decompress(ramdisk) if was_gzip else ramdisk
@@ -223,6 +232,8 @@ def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path, kgsl_ko_path
                 mode = stat.S_IFREG | 0o755
             if mhi_bytes is not None and rel == "mhi_pci_generic.ko":
                 continue
+            if camera_bytes is not None and rel == "camera.ko":
+                continue
             cleaned.append({
                 "name": arc, "data": src.read_bytes(), "mode": mode,
                 "uid": 0, "gid": 0, "nlink": 1, "mtime": 0,
@@ -239,6 +250,15 @@ def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path, kgsl_ko_path
         })
         added_files += 1
 
+    if camera_bytes is not None:
+        cleaned.append({
+            "name": "alioth_payload/camera.ko", "data": camera_bytes,
+            "mode": stat.S_IFREG | 0o644,
+            "uid": 0, "gid": 0, "nlink": 1, "mtime": 0,
+            "devmaj": 0, "devmin": 0, "rdevmaj": 0, "rdevmin": 0,
+        })
+        added_files += 1
+
     buf = bytearray()
     for ino, e in enumerate(cleaned, 1):
         buf.extend(cpio_entry(
@@ -248,7 +268,7 @@ def inject_standalone_payload(ramdisk, payload_dir, init_wrap_path, kgsl_ko_path
         ))
     buf.extend(cpio_entry("TRAILER!!!", b"", 0, 0))
     print(f"[OK] ramdisk standalone payload: {added_files} files injected "
-          f"(init_wrapped={renamed or has_stock_init}, kgsl_ko={kgsl_bytes is not None})")
+          f"(init_wrapped={renamed or has_stock_init}, kgsl_ko={kgsl_bytes is not None}, camera_ko={camera_bytes is not None})")
     return gzip.compress(bytes(buf), mtime=0, compresslevel=6) if was_gzip else bytes(buf)
 
 
@@ -339,6 +359,8 @@ def main():
                     help="path to msm_kgsl.ko to embed at ramdisk root /msm_kgsl.ko for PID 1 loading")
     ap.add_argument("--mhi-ko", default=None,
                     help="path to mhi_pci_generic.ko to embed into /alioth_payload/ for post-fs-data SDX55M loading")
+    ap.add_argument("--camera-ko", default=None,
+                    help="path to camera.ko (ext-camera CamX) to embed into /alioth_payload/ for post-fs-data loading")
     ap.add_argument("--init-wrap", default=str(repo_root / "ramdisk/alioth-init-wrap"),
                     help="static ARM64 alioth-init-wrap binary for --standalone-payload")
     ap.add_argument("--boot-cmdline", default=DEFAULT_BOOT_CMDLINE,
@@ -352,6 +374,8 @@ def main():
         raise SystemExit("--kgsl-ko is only embedded with --standalone-payload")
     if args.mhi_ko and not args.standalone_payload:
         raise SystemExit("--mhi-ko is only embedded with --standalone-payload")
+    if args.camera_ko and not args.standalone_payload:
+        raise SystemExit("--camera-ko is only embedded with --standalone-payload")
 
     if args.standalone_payload and not args.mhi_ko:
         for base_path in (args.kgsl_ko, args.kernel):
@@ -366,6 +390,16 @@ def main():
             print("WARN: --mhi-ko not provided and mhi_pci_generic.ko not found next to --kernel/--kgsl-ko; "
                   "SDX55M 5G modem will not probe without it", file=sys.stderr)
 
+    if args.standalone_payload and not args.camera_ko:
+        for base_path in (args.kgsl_ko, args.kernel):
+            if not base_path:
+                continue
+            cand = Path(base_path).resolve().parent / "camera.ko"
+            if cand.is_file():
+                args.camera_ko = str(cand)
+                print(f"[INFO] Auto-detected camera.ko alongside {base_path}: {cand}")
+                break
+
     base = read_boot_v3(args.base_boot)
     kernel = Path(args.kernel).read_bytes()
     if gzip_magic(kernel):
@@ -376,7 +410,7 @@ def main():
     ramdisk = base["ramdisk"]
     if args.standalone_payload:
         ramdisk = inject_standalone_payload(
-            ramdisk, args.standalone_payload, args.init_wrap, args.kgsl_ko, args.mhi_ko
+            ramdisk, args.standalone_payload, args.init_wrap, args.kgsl_ko, args.mhi_ko, args.camera_ko
         )
     write_boot_v3(base, kernel, ramdisk, args.out_boot, args.boot_cmdline)
 

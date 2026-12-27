@@ -432,6 +432,15 @@ def patch_build_fixes(src: Path) -> None:
         kg_kb.write_text(ks, encoding="utf-8")
         print(f"Patched {kg_kb}: added downstream secure_buffer.h include + scoped warning flags")
 
+    # 4b. psyche/external/ext-camera/Kbuild: silence benign third-party CAF warnings in camera.ko
+    cam_kb = src / "psyche/external/ext-camera/Kbuild"
+    if cam_kb.is_file():
+        cks_kb = cam_kb.read_text(encoding="utf-8")
+        cam_warn = "ccflags-y += -Wno-unused-function -Wno-unused-label -Wno-unused-variable -Wno-missing-prototypes"
+        if cam_warn not in cks_kb:
+            cam_kb.write_text(cks_kb.rstrip() + "\n\n" + cam_warn + "\n", encoding="utf-8")
+            print(f"Patched {cam_kb}: added scoped warning flags for ext-camera")
+
     # 5. drivers/bus/mhi/host/Kconfig: allow built-in CONFIG_MHI_BUS_SAT=y (zero-module boot.img)
     mhi_kc = src / "drivers/bus/mhi/host/Kconfig"
     mks = mhi_kc.read_text(encoding="utf-8")
