@@ -180,6 +180,9 @@ if [ "$got_bakasu" != "$BAKASU_REF" ]; then
   exit 1
 fi
 
+echo "=== Patching BakaSU SELinux allowxperm nlmsg support ==="
+python3 "$REPO_ROOT/scripts/patch_bakasu_nlmsg.py" "$SRC/KernelSU"
+
 echo "=== Staging built-in Adreno 650 & regulatory.db firmware into $SRC/firmware ==="
 mkdir -p "$SRC/firmware"
 cp -r "$REPO_ROOT/firmware/." "$SRC/firmware/"
