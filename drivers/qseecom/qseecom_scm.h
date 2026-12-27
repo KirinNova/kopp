@@ -77,12 +77,27 @@ struct qseecom_scm_desc {
 	u64 ret[MAX_SCM_RETS];
 };
 
+struct device;
+struct qcom_tzmem_pool;
+
 #if IS_ENABLED(CONFIG_QCOM_SCM)
 
+struct qcom_tzmem_pool *qcom_scm_get_qseecom_tzmem_pool(void);
+struct device *qcom_scm_get_device(void);
 int qcom_scm_qseecom_call(u32 cmd_id, struct qseecom_scm_desc *desc,
 			  bool retry);
 
 #else
+
+static inline struct qcom_tzmem_pool *qcom_scm_get_qseecom_tzmem_pool(void)
+{
+	return NULL;
+}
+
+static inline struct device *qcom_scm_get_device(void)
+{
+	return NULL;
+}
 
 static inline int qcom_scm_qseecom_call(u32 cmd_id,
 					struct qseecom_scm_desc *desc,

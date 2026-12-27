@@ -88,6 +88,8 @@ cat << 'EOF' > "$SRC/drivers/misc/compat_qseecom.h"
 #ifndef __COMPAT_QSEECOM_H_
 #define __COMPAT_QSEECOM_H_
 #include <linux/fs.h>
+extern long qseecom_ioctl(struct file *file, unsigned int cmd,
+			  unsigned long arg);
 static inline long compat_qseecom_ioctl(struct file *file, unsigned int cmd,
 					unsigned long arg)
 {

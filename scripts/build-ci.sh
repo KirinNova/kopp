@@ -217,7 +217,8 @@ if ! grep -q '^CONFIG_CMDLINE=""$' "$OUT/.config"; then
 fi
 
 echo "=== Building DTB (with -@ for __symbols__ so ABL dtbo applies if flashed to vendor_boot) ==="
-make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "${LD_ARGS[@]}" DTC_FLAGS="-@" \
+make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "${LD_ARGS[@]}" \
+  DTC_FLAGS="-@ -Wno-unit_address_vs_reg -Wno-simple_bus_reg -Wno-avoid_unnecessary_addr_size -Wno-unique_unit_address" \
   qcom/sm8250-xiaomi-alioth-ack618.dtb qcom/sm8250-xiaomi-alioth-ack618-console.dtb
 
 echo "=== Hardening both DTBs (9 shadow symbols + 3x msm-id + /memory + remove PSCI domain-idle-states) ==="

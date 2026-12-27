@@ -416,12 +416,21 @@ def patch_build_fixes(src: Path) -> None:
         print(f"Patched {pn_mk}: removed panel-psyche-l3a.o")
 
     # 4. psyche/external/ext-kgsl/Kbuild: include downstream secure_buffer.h enums (matches lmi)
+    #    and silence benign third-party CAF warnings in out-of-tree ext-kgsl (msm_kgsl.ko)
     kg_kb = src / "psyche/external/ext-kgsl/Kbuild"
     ks = kg_kb.read_text(encoding="utf-8")
     inc_line = "ccflags-y += -include $(KGSL_PATH)/downstream_dependencies/soc/qcom/secure_buffer.h"
+    warn_line = "ccflags-y += -Wno-unused-function -Wno-unused-label -Wno-unused-variable -Wno-missing-prototypes"
+    kg_changed = False
     if inc_line not in ks:
-        kg_kb.write_text(ks.rstrip() + "\n\n" + inc_line + "\n", encoding="utf-8")
-        print(f"Patched {kg_kb}: added downstream secure_buffer.h include")
+        ks = ks.rstrip() + "\n\n" + inc_line + "\n"
+        kg_changed = True
+    if warn_line not in ks:
+        ks = ks.rstrip() + "\n" + warn_line + "\n"
+        kg_changed = True
+    if kg_changed:
+        kg_kb.write_text(ks, encoding="utf-8")
+        print(f"Patched {kg_kb}: added downstream secure_buffer.h include + scoped warning flags")
 
     # 5. drivers/bus/mhi/host/Kconfig: allow built-in CONFIG_MHI_BUS_SAT=y (zero-module boot.img)
     mhi_kc = src / "drivers/bus/mhi/host/Kconfig"
