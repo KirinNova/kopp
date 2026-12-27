@@ -253,7 +253,7 @@ static int ft8756_spi_read(void *context, const void *reg_buf, size_t reg_size, 
 				}
 				u16 crc_read = (u16) (rxBuf[txlen - 1] << 8) + rxBuf[txlen - 2];
 				if (crc != crc_read) {
-					dev_err(dev, "crc error: 0x%02x expected, got 0x%02x", crc, crc_read);
+					dev_err(dev, "crc error: 0x%04x expected, got 0x%04x", crc, crc_read);
 					ret = -EIO;
 					usleep_range(CS_HIGH_DELAY, CS_HIGH_DELAY + 100);
 					continue;
@@ -340,8 +340,12 @@ static int ft8756_check_chip_id(struct ft8756_ts *ts)
 		goto fallback;
 
 	ret = regmap_raw_read(ts->regmap, 0x9F, &buf[1], 1);
+	if (ret) {
+		dev_err(ts->dev, "Chip ID read 0x9F failed: %d", ret);
+		goto fallback;
+	}
 	chip_id = (buf[0] << 8) | buf[1];
-	if (chip_id != 0x5652 || ret) {
+	if (chip_id != 0x5652) {
 		dev_err(ts->dev, "Chip ID mismatch: expected 0x%x, got 0x%x", 0x5652, chip_id);
 		goto fallback;
 	}
@@ -356,13 +360,17 @@ fallback:
 	msleep(15);
 
 	ret = regmap_raw_read(ts->regmap, FT8756_CMD_READ_ID, &chip_id, 2);
-	chip_id = cpu_to_be16(chip_id);
-	if (!ret && chip_id == 0x56b2) {
+	if (ret) {
+		dev_err(ts->dev, "Boot ID read failed: %d", ret);
+		goto exit;
+	}
+	chip_id = be16_to_cpu((__force __be16)chip_id);
+	if (chip_id == 0x56b2) {
 		dev_info(ts->dev, "Detected Redmi K40 FocalTech boot ID 0x56b2; resetting back to app firmware\n");
 		ft8756_reset(ts);
 		goto exit;
 	}
-	if (chip_id != 0x8756 || ret) {
+	if (chip_id != 0x8756) {
 		dev_err(ts->dev, "Chip ID mismatch: expected 0x%x (or 0x56b2), got 0x%x", 0x8756, chip_id);
 		ret = -ENODEV;
 		goto exit;
@@ -539,6 +547,10 @@ static int ft8756_spi_probe(struct spi_device *spi)
 
 	/* Calculate the maximum raw read and write sizes based on SPI transfer size */
 	max_size = spi_max_transfer_size(spi);
+	if (max_size <= 9) {
+		dev_err(dev, "SPI max transfer size %zu too small\n", max_size);
+		return -EINVAL;
+	}
 	regmap_config->max_raw_read = max_size - 9;
 	regmap_config->max_raw_write = max_size - 9;
 
@@ -564,7 +576,8 @@ static int ft8756_spi_probe(struct spi_device *spi)
 	if (IS_ERR(ts->reset_gpio))
 		return PTR_ERR(ts->reset_gpio);
 
-	gpiod_set_consumer_name(ts->reset_gpio, "ft8756 reset");
+	if (ts->reset_gpio)
+		gpiod_set_consumer_name(ts->reset_gpio, "ft8756 reset");
 
 	/* Get and configure the optional IRQ GPIO */
 	ts->irq_gpio = devm_gpiod_get_optional(dev, "irq", GPIOD_IN);
@@ -573,16 +586,21 @@ static int ft8756_spi_probe(struct spi_device *spi)
 
 	/* If IRQ is not specified, try to obtain it from the IRQ GPIO */
 	if (ts->irq <= 0) {
-		ts->irq = gpiod_to_irq(ts->irq_gpio);
-		if (ts->irq <= 0) {
+		if (!ts->irq_gpio) {
 			dev_err(dev, "either need irq or irq-gpio specified in devicetree node!\n");
 			return -EINVAL;
 		}
+		ts->irq = gpiod_to_irq(ts->irq_gpio);
+		if (ts->irq <= 0) {
+			dev_err(dev, "failed to map irq-gpio to IRQ: %d\n", ts->irq);
+			return -EINVAL;
+		}
 
-		dev_info(ts->dev, "Interrupts GPIO: %#x\n", ts->irq); // todo change to dbg
+		dev_info(ts->dev, "Interrupts GPIO: %#x\n", ts->irq);
 	}
 
-	gpiod_set_consumer_name(ts->irq_gpio, "ft8756 irq");
+	if (ts->irq_gpio)
+		gpiod_set_consumer_name(ts->irq_gpio, "ft8756 irq");
 
 	/* If the device follows a DRM panel, skip regulator initialization */
 	if (drm_is_panel_follower(dev))

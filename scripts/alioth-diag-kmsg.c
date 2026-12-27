@@ -69,14 +69,29 @@ static struct kmsg_dumper alioth_diag_dumper = {
 
 static int alioth_diag_proc_show(struct seq_file *m, void *v)
 {
+	char *snap;
 	size_t len;
+	unsigned long flags;
+
+	if (!alioth_diag_buf)
+		return 0;
 
 	if (!READ_ONCE(alioth_diag_frozen))
 		alioth_diag_capture_kmsg();
-	smp_rmb();
+
+	snap = vmalloc(ALIOTH_DIAG_BUF_SZ);
+	if (!snap)
+		return -ENOMEM;
+
+	spin_lock_irqsave(&alioth_diag_lock, flags);
 	len = min_t(size_t, READ_ONCE(alioth_diag_len), ALIOTH_DIAG_BUF_SZ - 1);
-	if (alioth_diag_buf && len)
-		seq_write(m, alioth_diag_buf, len);
+	if (len)
+		memcpy(snap, alioth_diag_buf, len);
+	spin_unlock_irqrestore(&alioth_diag_lock, flags);
+
+	if (len)
+		seq_write(m, snap, len);
+	vfree(snap);
 	return 0;
 }
 
@@ -87,7 +102,8 @@ static int __init alioth_diag_kmsg_init(void)
 		return -ENOMEM;
 
 	kmsg_dump_register(&alioth_diag_dumper);
-	proc_create_single("alioth_boot_kmsg", 0444, NULL, alioth_diag_proc_show);
+	if (!proc_create_single("alioth_boot_kmsg", 0444, NULL, alioth_diag_proc_show))
+		pr_warn("alioth-ack618: failed to create /proc/alioth_boot_kmsg\n");
 	schedule_delayed_work(&alioth_diag_freeze_work, msecs_to_jiffies(8000));
 	pr_info("alioth-ack618: diagnostic kmsg dumper ready (/proc/alioth_boot_kmsg, freeze=+8s)\n");
 	return 0;

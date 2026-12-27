@@ -291,6 +291,12 @@ if [ ! -d /sys/module/camera ]; then
         fi
     done
 fi
+for vdev in /dev/video* /dev/media* /dev/v4l-subdev*; do
+    [ -c "$vdev" ] || continue
+    chown system:camera "$vdev" 2>/dev/null || true
+    chmod 0660 "$vdev" 2>/dev/null || true
+    chcon u:object_r:video_device:s0 "$vdev" 2>/dev/null || true
+done
 
 # Ensure esoc/subsys sysfs nodes are world-readable for modem/wifi/GNSS daemons
 for sdir in /sys/bus/esoc/devices/esoc* /sys/bus/msm_subsys/devices/subsys*; do

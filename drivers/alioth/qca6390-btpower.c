@@ -145,13 +145,13 @@ static void qca6390_btpower_remove(struct platform_device *pdev)
 	struct qca6390_btpower *ctx = platform_get_drvdata(pdev);
 
 	misc_deregister(&btpower_miscdev);
+	WRITE_ONCE(g_btpwr, NULL);
 	mutex_lock(&ctx->lock);
 	if (ctx->powered) {
 		pwrseq_power_off(ctx->pwrseq);
 		ctx->powered = false;
 	}
 	mutex_unlock(&ctx->lock);
-	WRITE_ONCE(g_btpwr, NULL);
 }
 
 static const struct of_device_id qca6390_btpower_of_match[] = {

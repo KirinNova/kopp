@@ -266,6 +266,10 @@ static int goodix_acquire_hw_locked(struct goodix_fp_dev *fp)
 				dev_warn(fp->dev, "request_irq(%d) failed: %d\n",
 					 fp->irq, ret);
 				fp->irq = -1;
+				goodix_free_gpio(&fp->irq_gpio, &fp->irq_gpio_num);
+				goodix_free_gpio(&fp->reset_gpio, &fp->reset_gpio_num);
+				goodix_free_gpio(&fp->pwr_gpio, &fp->pwr_gpio_num);
+				return ret;
 			} else {
 				disable_irq_nosync(fp->irq);
 				fp->irq_enabled = false;
@@ -284,6 +288,7 @@ static long goodix_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 						struct goodix_fp_dev, misc);
 	u8 netlink_route = NETLINK_GOODIX;
 	u8 fw_info = 0;
+	int ret = 0;
 
 	if (_IOC_TYPE(cmd) != GF_IOC_MAGIC)
 		return -ENOTTY;
@@ -291,7 +296,11 @@ static long goodix_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	mutex_lock(&fp->lock);
 	switch (_IOC_NR(cmd)) {
 	case 0: /* GF_IOC_INIT */
-		goodix_acquire_hw_locked(fp);
+		ret = goodix_acquire_hw_locked(fp);
+		if (ret) {
+			mutex_unlock(&fp->lock);
+			return ret;
+		}
 		if (arg && copy_to_user((void __user *)arg, &netlink_route, sizeof(netlink_route))) {
 			mutex_unlock(&fp->lock);
 			return -EFAULT;
@@ -302,11 +311,19 @@ static long goodix_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		goodix_release_hw_locked(fp);
 		break;
 	case 2: /* GF_IOC_RESET */
-		goodix_acquire_hw_locked(fp);
+		ret = goodix_acquire_hw_locked(fp);
+		if (ret) {
+			mutex_unlock(&fp->lock);
+			return ret;
+		}
 		goodix_hw_reset(fp, 5);
 		break;
 	case 3: /* GF_IOC_ENABLE_IRQ */
-		goodix_acquire_hw_locked(fp);
+		ret = goodix_acquire_hw_locked(fp);
+		if (ret) {
+			mutex_unlock(&fp->lock);
+			return ret;
+		}
 		if (fp->irq > 0 && !fp->irq_enabled) {
 			enable_irq(fp->irq);
 			if (!fp->irq_wake_enabled && enable_irq_wake(fp->irq) == 0)
@@ -337,7 +354,11 @@ static long goodix_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	case 14: /* GF_IOC_CHIP_READY */
 		break;
 	case 7: /* GF_IOC_ENABLE_POWER */
-		goodix_acquire_hw_locked(fp);
+		ret = goodix_acquire_hw_locked(fp);
+		if (ret) {
+			mutex_unlock(&fp->lock);
+			return ret;
+		}
 		if (fp->vdd && !fp->vdd_enabled) {
 			if (regulator_enable(fp->vdd) == 0) {
 				fp->vdd_enabled = true;

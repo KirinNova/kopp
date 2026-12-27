@@ -100,6 +100,7 @@ struct aw8697_haptic {
 	struct hrtimer timer;
 	struct work_struct cmd_work;
 	struct work_struct stop_work;
+	bool removing;
 
 	struct aw8697_ff_slot ff_slots[AW8697_MAX_FF_EFFECTS];
 	u32 duration;
@@ -447,7 +448,8 @@ static enum hrtimer_restart aw8697_timer_cb(struct hrtimer *timer)
 	struct aw8697_haptic *h = container_of(timer, struct aw8697_haptic, timer);
 
 	WRITE_ONCE(h->stop_seq, READ_ONCE(h->play_seq));
-	queue_work(h->wq, &h->stop_work);
+	if (!READ_ONCE(h->removing) && h->wq)
+		queue_work(h->wq, &h->stop_work);
 	return HRTIMER_NORESTART;
 }
 
@@ -548,7 +550,8 @@ static void aw8697_submit_cmd(struct aw8697_haptic *h, enum aw8697_cmd_type cmd,
 	h->pending_gain = gain;
 	spin_unlock_irqrestore(&h->state_lock, flags);
 
-	queue_work(h->wq, &h->cmd_work);
+	if (!READ_ONCE(h->removing) && h->wq)
+		queue_work(h->wq, &h->cmd_work);
 }
 
 static int aw8697_ff_upload(struct input_dev *dev, struct ff_effect *effect,
@@ -1005,12 +1008,20 @@ err_wq:
 static void aw8697_remove(struct i2c_client *client)
 {
 	struct aw8697_haptic *h = i2c_get_clientdata(client);
+	unsigned long flags;
+
+	spin_lock_irqsave(&h->state_lock, flags);
+	WRITE_ONCE(h->removing, true);
+	spin_unlock_irqrestore(&h->state_lock, flags);
 
 	hrtimer_cancel(&h->timer);
 	cancel_work_sync(&h->cmd_work);
 	cancel_work_sync(&h->stop_work);
-	destroy_workqueue(h->wq);
+	mutex_lock(&h->hw_lock);
 	aw8697_hw_stop(h);
+	mutex_unlock(&h->hw_lock);
+	destroy_workqueue(h->wq);
+	h->wq = NULL;
 }
 
 static const struct of_device_id aw8697_of_match[] = {

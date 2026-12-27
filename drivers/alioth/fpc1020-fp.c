@@ -206,7 +206,7 @@ static ssize_t irq_enable_show(struct device *dev, struct device_attribute *attr
 {
 	struct fpc1020_dev *fpc = dev_get_drvdata(dev);
 
-	return sysfs_emit(buf, "%d\n", fpc->irq_enabled ? 1 : 0);
+	return sysfs_emit(buf, "%d\n", READ_ONCE(fpc->irq_enabled) ? 1 : 0);
 }
 
 static ssize_t irq_enable_store(struct device *dev, struct device_attribute *attr,
@@ -278,7 +278,11 @@ static ssize_t hw_reset_store(struct device *dev, struct device_attribute *attr,
 			return ret;
 		}
 	} else {
-		fpc1020_hw_reset_locked(fpc);
+		ret = fpc1020_hw_reset_locked(fpc);
+		if (ret) {
+			mutex_unlock(&fpc->lock);
+			return ret;
+		}
 	}
 	mutex_unlock(&fpc->lock);
 	return count;
@@ -289,7 +293,7 @@ static ssize_t regulator_enable_show(struct device *dev, struct device_attribute
 {
 	struct fpc1020_dev *fpc = dev_get_drvdata(dev);
 
-	return sysfs_emit(buf, "%d\n", fpc->vdd_enabled ? 1 : 0);
+	return sysfs_emit(buf, "%d\n", READ_ONCE(fpc->vdd_enabled) ? 1 : 0);
 }
 
 static ssize_t regulator_enable_store(struct device *dev, struct device_attribute *attr,
@@ -322,7 +326,7 @@ static ssize_t compatible_all_show(struct device *dev, struct device_attribute *
 {
 	struct fpc1020_dev *fpc = dev_get_drvdata(dev);
 
-	return sysfs_emit(buf, "%d\n", fpc->hw_acquired ? 1 : 0);
+	return sysfs_emit(buf, "%d\n", READ_ONCE(fpc->hw_acquired) ? 1 : 0);
 }
 
 static ssize_t compatible_all_store(struct device *dev, struct device_attribute *attr,
@@ -349,7 +353,7 @@ static ssize_t device_prepare_show(struct device *dev, struct device_attribute *
 {
 	struct fpc1020_dev *fpc = dev_get_drvdata(dev);
 
-	return sysfs_emit(buf, "%s\n", fpc->hw_acquired ? "enable" : "disable");
+	return sysfs_emit(buf, "%s\n", READ_ONCE(fpc->hw_acquired) ? "enable" : "disable");
 }
 
 static ssize_t device_prepare_store(struct device *dev, struct device_attribute *attr,
@@ -374,7 +378,7 @@ static ssize_t fingerdown_wait_show(struct device *dev, struct device_attribute 
 {
 	struct fpc1020_dev *fpc = dev_get_drvdata(dev);
 
-	return sysfs_emit(buf, "%d\n", fpc->fingerdown_wait ? 1 : 0);
+	return sysfs_emit(buf, "%d\n", READ_ONCE(fpc->fingerdown_wait) ? 1 : 0);
 }
 
 static ssize_t fingerdown_wait_store(struct device *dev, struct device_attribute *attr,
@@ -386,7 +390,7 @@ static ssize_t fingerdown_wait_store(struct device *dev, struct device_attribute
 	if (kstrtouint(buf, 0, &val))
 		return -EINVAL;
 
-	fpc->fingerdown_wait = !!val;
+	WRITE_ONCE(fpc->fingerdown_wait, !!val);
 	return count;
 }
 static DEVICE_ATTR_RW(fingerdown_wait);

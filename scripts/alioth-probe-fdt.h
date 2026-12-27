@@ -12,12 +12,12 @@
 #include <linux/sizes.h>
 #include <linux/string.h>
 
-static const u8 alioth_probe_dtb[SZ_256K] __initconst __aligned(8) = {
+static const u8 alioth_probe_dtb[SZ_512K] __initconst __aligned(8) = {
 #include "alioth-probe-dtb.inc"
 };
 
 /* Unflattened device-tree properties keep pointers into this buffer. */
-static u8 alioth_probe_tree[SZ_256K] __aligned(PAGE_SIZE);
+static u8 alioth_probe_tree[SZ_512K] __aligned(PAGE_SIZE);
 
 static int __init alioth_copy_fdt_properties(const void *source, int source_node,
 					     void *target, int target_node)

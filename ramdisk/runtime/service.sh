@@ -132,8 +132,8 @@ fi
         done
     fi
 
-    # Fallback insmod for out-of-tree Spectra 480 CamX (camera.ko) if post-fs-data missed firmware_mnt
-    if [ ! -d /sys/module/camera ]; then
+    # Always ensure CAMERA_ICP.elf is staged even if camera.ko loaded before /vendor/firmware_mnt mounted
+    if [ ! -r /dev/alioth_fw/CAMERA_ICP.elf ]; then
         mkdir -p /dev/alioth_fw 2>/dev/null || true
         for _icp in /vendor/firmware/CAMERA_ICP.elf /vendor/firmware_mnt/image/CAMERA_ICP.elf /vendor/firmware/CAMERA_ICP_170.elf; do
             if [ -r "$_icp" ]; then
@@ -143,10 +143,28 @@ fi
         done
         [ -w /sys/module/firmware_class/parameters/path ] && \
             echo /dev/alioth_fw > /sys/module/firmware_class/parameters/path 2>/dev/null || true
+    fi
+
+    # Fallback insmod for out-of-tree Spectra 480 CamX (camera.ko) and restart camera HAL if loaded late
+    if [ ! -d /sys/module/camera ]; then
         SCRIPT_DIR="${0%/*}"
         for cam_ko in "$SCRIPT_DIR/camera.ko" /alioth_payload/camera.ko /data/adb/modules/alioth_ack618/camera.ko; do
             if [ -r "$cam_ko" ]; then
-                insmod "$cam_ko" 2>>"$LOG" && echo "service.sh loaded $cam_ko" >> "$LOG"
+                if insmod "$cam_ko" 2>>"$LOG"; then
+                    echo "service.sh loaded $cam_ko" >> "$LOG"
+                    for _vdev in /dev/video* /dev/media* /dev/v4l-subdev*; do
+                        [ -c "$_vdev" ] || continue
+                        chown system:camera "$_vdev" 2>/dev/null || true
+                        chmod 0660 "$_vdev" 2>/dev/null || true
+                        chcon u:object_r:video_device:s0 "$_vdev" 2>/dev/null || true
+                    done
+                    for _csvc in vendor.camera-provider-2-4 vendor.camera-provider-2-7 vendor.camera-provider cameraserver; do
+                        if [ -n "$(getprop "init.svc.$_csvc" 2>/dev/null)" ]; then
+                            setprop ctl.restart "$_csvc" 2>/dev/null || true
+                            echo "restarted $_csvc after late camera.ko load" >> "$LOG"
+                        fi
+                    done
+                fi
                 break
             fi
         done
@@ -296,6 +314,12 @@ for led in /sys/class/leds/*flash* /sys/class/leds/*torch*; do
         chmod 0664 "$LED_REAL/$f" 2>/dev/null || true
         chcon u:object_r:sysfs_leds:s0 "$LED_REAL/$f" 2>/dev/null || true
     done
+done
+for vdev in /dev/video* /dev/media* /dev/v4l-subdev*; do
+    [ -c "$vdev" ] || continue
+    chown system:camera "$vdev" 2>/dev/null || true
+    chmod 0660 "$vdev" 2>/dev/null || true
+    chcon u:object_r:video_device:s0 "$vdev" 2>/dev/null || true
 done
 if [ -c /dev/esoc-0 ]; then
     chown system:radio /dev/esoc-0 2>/dev/null || true

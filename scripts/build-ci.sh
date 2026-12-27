@@ -216,6 +216,18 @@ if ! grep -q '^CONFIG_CMDLINE=""$' "$OUT/.config"; then
   echo "ERROR: CONFIG_CMDLINE must stay empty so ABL/FDT chosen bootargs are used."
   exit 1
 fi
+for sym in CONFIG_MEDIA_CONTROLLER CONFIG_VIDEO_V4L2_SUBDEV_API CONFIG_V4L2_FWNODE CONFIG_V4L2_ASYNC CONFIG_VIDEOBUF2_V4L2 CONFIG_LEDS_TRIGGERS; do
+  if ! grep -q "^${sym}=y$" "$OUT/.config"; then
+    echo "ERROR: CamX prerequisite ${sym} is NOT =y in .config! Got: $(grep "^${sym}=" "$OUT/.config" || echo unset)"
+    exit 1
+  fi
+done
+for sym in CONFIG_VIDEO_QCOM_CAMSS CONFIG_I2C_QCOM_CCI; do
+  if grep -q "^${sym}=y$" "$OUT/.config"; then
+    echo "ERROR: Conflicting mainline ${sym}=y must stay disabled for out-of-tree CamX!"
+    exit 1
+  fi
+done
 
 echo "=== Building DTB (with -@ for __symbols__ so ABL dtbo applies if flashed to vendor_boot) ==="
 make -C "$SRC" O="$OUT" ARCH=arm64 "$LLVM_ARG" LLVM_IAS=1 "${LD_ARGS[@]}" \
@@ -250,8 +262,8 @@ render_dtb_inc() {
   local dtb_bytes
   dtb_bytes=$(stat -c %s "$dtb_file")
   echo "Embedding $dtb_file ($dtb_bytes bytes) -> $inc_file"
-  if (( dtb_bytes > 262144 )); then
-    echo "ERROR: DTB size $dtb_bytes exceeds SZ_256K (262144)!" >&2
+  if (( dtb_bytes > 524288 )); then
+    echo "ERROR: DTB size $dtb_bytes exceeds SZ_512K (524288)!" >&2
     exit 1
   fi
   python3 - "$dtb_file" "$inc_file" << 'PYEOF'
@@ -365,7 +377,12 @@ if [ "${DTB_ONLY:-0}" != "1" ]; then
       exit 1
       ;;
   esac
-  echo "Verified camera.ko: vermagic=$CAM_VERMAGIC depends=(none)"
+  CAM_LIC="$(modinfo -F license "$DIST/camera.ko" || true)"
+  if [ -z "$CAM_LIC" ]; then
+    echo "ERROR: camera.ko missing MODULE_LICENSE" >&2
+    exit 1
+  fi
+  echo "Verified camera.ko: vermagic=$CAM_VERMAGIC license=$CAM_LIC depends=(none)"
 
   echo "=== [3/3] Relinking Console simpledrm+fbcon Image (embedded hardened console DTB) ==="
   render_dtb_inc "$DIST/sm8250-xiaomi-alioth-ack618-console.dtb"

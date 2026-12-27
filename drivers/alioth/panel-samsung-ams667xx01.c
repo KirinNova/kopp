@@ -466,8 +466,13 @@ static int ams667xx01_prepare(struct drm_panel *panel)
 				u16 abl_bl = (bl_ret == sizeof(bl)) ?
 					     (((u16)bl[0] << 8) | bl[1]) : 0;
 
-				if (abl_bl > 0 && abl_bl <= 2047 && ctx->panel.backlight)
-					ctx->panel.backlight->props.brightness = abl_bl;
+				if (abl_bl > 0 && abl_bl <= 2047) {
+					mutex_lock(&ctx->lock);
+					ctx->last_nonzero_bl = abl_bl;
+					if (ctx->panel.backlight)
+						ctx->panel.backlight->props.brightness = abl_bl;
+					mutex_unlock(&ctx->lock);
+				}
 				dev_info(dev,
 					 "AMS667XX01 cont_splash handoff: panel already awake (0x0a=%#x, 0x52=%zd:[%02x %02x], bl=%u), skipping reset & init\n",
 					 mode, bl_ret, bl[0], bl[1],

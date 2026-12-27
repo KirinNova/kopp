@@ -43,6 +43,7 @@ struct nq_dev {
 
 	wait_queue_head_t read_wq;
 	struct mutex read_mutex;
+	struct mutex pwr_mutex;
 	spinlock_t irq_lock;
 	bool irq_enabled;
 	bool release_read;
@@ -101,6 +102,8 @@ static ssize_t nq_dev_read(struct file *filp, char __user *buf,
 
 	if (!nq)
 		return -ENODEV;
+	if (!count)
+		return 0;
 	if (count > MAX_BUFFER_SIZE)
 		count = MAX_BUFFER_SIZE;
 
@@ -149,6 +152,8 @@ static ssize_t nq_dev_write(struct file *filp, const char __user *buf,
 
 	if (!nq)
 		return -ENODEV;
+	if (!count)
+		return 0;
 	if (count > MAX_BUFFER_SIZE)
 		count = MAX_BUFFER_SIZE;
 	if (copy_from_user(tmp, buf, count))
@@ -185,6 +190,7 @@ static long nq_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 
 	switch (cmd) {
 	case NFC_SET_PWR:
+		mutex_lock(&nq->pwr_mutex);
 		if (arg == 0) {
 			/* Power off */
 			if (nq->firm_gpio)
@@ -222,14 +228,15 @@ static long nq_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			WRITE_ONCE(nq->release_read, true);
 			wake_up_interruptible(&nq->read_wq);
 		}
+		mutex_unlock(&nq->pwr_mutex);
 		return 0;
 
 	case ESE_SET_PWR:
-		nq->ese_pwr_state = (u32)arg;
+		WRITE_ONCE(nq->ese_pwr_state, (u32)arg);
 		return 0;
 
 	case ESE_GET_PWR:
-		return nq->ese_pwr_state;
+		return READ_ONCE(nq->ese_pwr_state);
 
 	case SET_RX_BLOCK:
 	case SET_EMULATOR_TEST:
@@ -265,6 +272,7 @@ static int nq_probe(struct i2c_client *client)
 	nq->client = client;
 	init_waitqueue_head(&nq->read_wq);
 	mutex_init(&nq->read_mutex);
+	mutex_init(&nq->pwr_mutex);
 	spin_lock_init(&nq->irq_lock);
 
 	nq->irq_gpio = devm_gpiod_get(dev, "irq", GPIOD_IN);
