@@ -13,6 +13,7 @@
 #include <linux/input/touchscreen.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/regmap.h>
@@ -113,6 +114,8 @@ struct ft8756_ts {
 	struct ft8756_abs_object abs_obj;
 
 	struct drm_panel_follower panel_follower;
+	struct mutex irq_lock;
+	bool irq_disabled;
 };
 
 /*
@@ -123,7 +126,11 @@ static int ft8756_spi_write(void *context, const void *data, size_t len)
 	struct spi_device *spi = context;
 	struct device *dev = &spi->dev;
 	int ret = 0;
-	u32 datalen = len - 1;
+	u32 datalen;
+
+	if (!len)
+		return -EINVAL;
+	datalen = len - 1;
 	u32 txlen = 0;
 	u8 *txBuf = kzalloc(len + 9, GFP_KERNEL);
 	if (!txBuf)
@@ -669,6 +676,8 @@ skip_regulators:
 		return ret;
 	}
 
+	mutex_init(&ts->irq_lock);
+
 	/* Request threaded IRQ for touch screen interrupts */
 	ret = devm_request_threaded_irq(dev, ts->irq, NULL, ft8756_irq_handler,
 			 IRQ_TYPE_EDGE_FALLING | IRQF_ONESHOT, dev_name(dev), ts);
@@ -698,31 +707,49 @@ static int __maybe_unused ft8756_internal_pm_suspend(struct device *dev)
 	return 0;
 }
 
+static void ft8756_irq_disable(struct ft8756_ts *ts, bool nosync)
+{
+	mutex_lock(&ts->irq_lock);
+	if (!ts->irq_disabled) {
+		if (nosync)
+			disable_irq_nosync(ts->irq);
+		else
+			disable_irq(ts->irq);
+		ts->irq_disabled = true;
+	}
+	mutex_unlock(&ts->irq_lock);
+}
+
+static void ft8756_irq_enable(struct ft8756_ts *ts)
+{
+	mutex_lock(&ts->irq_lock);
+	if (ts->irq_disabled) {
+		enable_irq(ts->irq);
+		ts->irq_disabled = false;
+	}
+	mutex_unlock(&ts->irq_lock);
+}
+
 static int __maybe_unused ft8756_pm_suspend(struct device *dev)
 {
 	struct ft8756_ts *ts = dev_get_drvdata(dev);
-	int ret=0;
 
 	if (drm_is_panel_follower(dev))
 		return 0;
 
-	disable_irq_nosync(ts->irq);
-
-	ret = ft8756_internal_pm_suspend(dev);
-	return ret;
+	ft8756_irq_disable(ts, true);
+	return ft8756_internal_pm_suspend(dev);
 }
 
 static int __maybe_unused ft8756_pm_resume(struct device *dev)
 {
 	struct ft8756_ts *ts = dev_get_drvdata(dev);
-	int ret=0;
 
 	if (drm_is_panel_follower(dev))
 		return 0;
 
-	enable_irq(ts->irq);
-
-	return ret;
+	ft8756_irq_enable(ts);
+	return 0;
 }
 
 EXPORT_GPL_SIMPLE_DEV_PM_OPS(ft8756_pm_ops,
@@ -733,8 +760,7 @@ static int panel_prepared(struct drm_panel_follower *follower)
 {
 	struct ft8756_ts *ts = container_of(follower, struct ft8756_ts, panel_follower);
 
-	enable_irq(ts->irq);
-
+	ft8756_irq_enable(ts);
 	return 0;
 }
 
@@ -742,8 +768,7 @@ static int panel_unpreparing(struct drm_panel_follower *follower)
 {
 	struct ft8756_ts *ts = container_of(follower, struct ft8756_ts, panel_follower);
 
-	disable_irq(ts->irq);
-
+	ft8756_irq_disable(ts, false);
 	return ft8756_internal_pm_suspend(ts->dev);
 }
 

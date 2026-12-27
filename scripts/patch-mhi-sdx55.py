@@ -296,10 +296,12 @@ new_tx = """static int mhi_wwan_ctrl_tx(struct wwan_port *port, struct sk_buff *
 \t\tret = mhi_queue_skb(mhiwwan->mhi_dev, DMA_TO_DEVICE, cur, cur->len,
 \t\t\t\t    next ? MHI_CHAIN : MHI_EOT);
 \t\tif (ret) {
-\t\t\twhile (cur) {
-\t\t\t\tnext = cur->next;
-\t\t\t\tconsume_skb(cur);
+\t\t\tconsume_skb(cur);
+\t\t\twhile (next) {
 \t\t\t\tcur = next;
+\t\t\t\tnext = cur->next;
+\t\t\t\tcur->next = NULL;
+\t\t\t\tconsume_skb(cur);
 \t\t\t}
 \t\t\tbreak;
 \t\t}
@@ -369,6 +371,7 @@ if "mhi_umi_send_sfr_cfg" not in mc:
     sfr_helpers = """
 static void *umi_sfr_buf;
 static dma_addr_t umi_sfr_dma;
+static struct device *umi_sfr_dev;
 static struct mhi_controller *umi_sfr_cntrl;
 
 void mhi_umi_send_sfr_cfg(struct mhi_controller *mhi_cntrl)
@@ -380,14 +383,28 @@ void mhi_umi_send_sfr_cfg(struct mhi_controller *mhi_cntrl)
 \tif (!mhi_cntrl->cntrl_dev || !strstr(dev_name(mhi_cntrl->cntrl_dev), "0002:01:00.0"))
 \t\treturn;
 
+\tif (umi_sfr_buf && umi_sfr_cntrl != mhi_cntrl) {
+\t\tvoid *old_buf = umi_sfr_buf;
+\t\tdma_addr_t old_dma = umi_sfr_dma;
+\t\tstruct device *old_dev = umi_sfr_dev;
+
+\t\tWRITE_ONCE(umi_sfr_cntrl, NULL);
+\t\tWRITE_ONCE(umi_sfr_buf, NULL);
+\t\tumi_sfr_dev = NULL;
+\t\tif (old_dev)
+\t\t\tdma_free_coherent(old_dev, 4096, old_buf, old_dma);
+\t}
+
 \tif (!umi_sfr_buf) {
-\t\tumi_sfr_buf = dma_alloc_coherent(mhi_cntrl->cntrl_dev, 4096,
-\t\t\t\t\t\t &umi_sfr_dma, GFP_KERNEL);
-\t\tif (!umi_sfr_buf) {
+\t\tvoid *buf = dma_alloc_coherent(mhi_cntrl->cntrl_dev, 4096,
+\t\t\t\t\t       &umi_sfr_dma, GFP_KERNEL);
+\t\tif (!buf) {
 \t\t\tdev_err(mhi_cntrl->cntrl_dev, "SDX55M SFR_CFG dma_alloc failed\\n");
 \t\t\treturn;
 \t\t}
-\t\tumi_sfr_cntrl = mhi_cntrl;
+\t\tumi_sfr_dev = mhi_cntrl->cntrl_dev;
+\t\tWRITE_ONCE(umi_sfr_buf, buf);
+\t\tWRITE_ONCE(umi_sfr_cntrl, mhi_cntrl);
 \t}
 \tmemset(umi_sfr_buf, 0, 4096);
 
@@ -411,9 +428,9 @@ void mhi_umi_send_sfr_cfg(struct mhi_controller *mhi_cntrl)
 
 void mhi_umi_dump_sfr(struct mhi_controller *mhi_cntrl)
 {
-\tchar *buf = umi_sfr_buf;
+\tchar *buf = READ_ONCE(umi_sfr_buf);
 
-\tif (!buf || mhi_cntrl != umi_sfr_cntrl)
+\tif (!buf || mhi_cntrl != READ_ONCE(umi_sfr_cntrl))
 \t\treturn;
 \tbuf[4095] = '\\0';
 \tif (buf[0]) {

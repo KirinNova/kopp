@@ -50,6 +50,7 @@ struct goodix_fp_dev {
 	struct device *dev;
 	struct miscdevice misc;
 	struct miscdevice touch_misc;
+	bool touch_misc_registered;
 	struct gpio_desc *pwr_gpio;
 	struct regulator *vdd;
 	bool vdd_enabled;
@@ -399,7 +400,7 @@ static int xiaomi_touch_apply_mode(int mode, int val)
 	if (mode < 0 || mode >= XIAOMI_TOUCH_MODE_MAX)
 		return -EINVAL;
 
-	xiaomi_touch_modes[mode] = val;
+	WRITE_ONCE(xiaomi_touch_modes[mode], val);
 	pr_info("xiaomi-touch: set mode=%d val=%d\n", mode, val);
 
 	/*
@@ -430,7 +431,7 @@ static long xiaomi_touch_ioctl(struct file *filp, unsigned int cmd, unsigned lon
 	case 1: /* TOUCH_IOC_GET_CUR_VALUE / GETMODE (0x5401) */
 		if (buf[0] < 0 || buf[0] >= XIAOMI_TOUCH_MODE_MAX)
 			return -EINVAL;
-		buf[0] = xiaomi_touch_modes[buf[0]];
+		buf[0] = READ_ONCE(xiaomi_touch_modes[buf[0]]);
 		if (copy_to_user((void __user *)arg, buf, sizeof(buf)))
 			return -EFAULT;
 		return 0;
@@ -540,6 +541,8 @@ static int goodix_fp_probe(struct platform_device *pdev)
 	fp->touch_misc.fops = &xiaomi_touch_fops;
 	if (misc_register(&fp->touch_misc))
 		dev_warn(&pdev->dev, "failed to register /dev/xiaomi-touch\n");
+	else
+		fp->touch_misc_registered = true;
 
 	platform_set_drvdata(pdev, fp);
 	dev_info(&pdev->dev, "Goodix fingerprint ready (/dev/goodix_fp, nl=%d, irq=%d)\n",
@@ -557,8 +560,10 @@ static void goodix_fp_remove(struct platform_device *pdev)
 	cancel_work_sync(&fp->qos_boost_work);
 	cancel_delayed_work_sync(&fp->qos_release_work);
 	cpu_latency_qos_remove_request(&fp->latency_qos);
-	misc_deregister(&fp->touch_misc);
+	if (fp->touch_misc_registered)
+		misc_deregister(&fp->touch_misc);
 	misc_deregister(&fp->misc);
+	device_init_wakeup(&pdev->dev, false);
 	if (fp->nl_sk)
 		netlink_kernel_release(fp->nl_sk);
 	g_fp = NULL;

@@ -149,3 +149,7 @@ allow vendor_qtelephony default_android_service service_manager { find }
 allow vendor_dataservice_app default_android_service service_manager { find }
 allow radio default_android_service service_manager { find }
 allow system_server default_android_service service_manager { find }
+
+# 14. TcmReceiver vendor_dpmtcm_socket (silence 1Hz AVC spam in Enforcing mode)
+allow platform_app vendor_dpmtcm_socket sock_file { write }
+allow joyose_app vendor_dpmtcm_socket sock_file { write }

@@ -11,6 +11,7 @@
  */
 #include <linux/dma-buf.h>
 #include <linux/dma-mapping.h>
+#include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/ioctl.h>
 #include <linux/list.h>
@@ -451,15 +452,19 @@ static long ion_compat_ioctl(struct file *filp, unsigned int cmd,
 			return PTR_ERR(dmabuf);
 		}
 
-		fd = dma_buf_fd(dmabuf, O_CLOEXEC);
+		fd = get_unused_fd_flags(O_CLOEXEC);
 		if (fd < 0) {
 			dma_buf_put(dmabuf);
 			return fd;
 		}
 
 		data.fd = fd;
-		if (copy_to_user((void __user *)arg, &data, sizeof(data)))
+		if (copy_to_user((void __user *)arg, &data, sizeof(data))) {
+			put_unused_fd(fd);
+			dma_buf_put(dmabuf);
 			return -EFAULT;
+		}
+		fd_install(fd, dmabuf->file);
 		return 0;
 	}
 	case ION_IOC_HEAP_QUERY: {

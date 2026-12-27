@@ -97,7 +97,7 @@ def main() -> int:
         "\t\t\t\t\t  &pon->bootloader_magic) &&\n"
         "\t\t    pon->bootloader_magic) {\n"
         "\t\t\tif (of_machine_is_compatible(\"qcom,sm8250\"))\n"
-        "\t\t\t\tpon->imem_restart_reason = ioremap(\n"
+        "\t\t\t\tpon->imem_restart_reason = devm_ioremap(&pdev->dev,\n"
         "\t\t\t\t\tSM8250_IMEM_RESTART_REASON_PHYS, 4);\n"
         "\t\t\tpon->clear_nb.notifier_call = qcom_pon_clear_reboot_notify;\n"
         "\t\t\tpon->clear_nb.priority = 128;\n"

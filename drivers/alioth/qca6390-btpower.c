@@ -36,7 +36,7 @@ static struct qca6390_btpower *g_btpwr;
 
 static long btpower_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
-	struct qca6390_btpower *ctx = g_btpwr;
+	struct qca6390_btpower *ctx = READ_ONCE(g_btpwr);
 	int ret = 0;
 
 	if (!ctx)
@@ -127,12 +127,12 @@ static int qca6390_btpower_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(ctx->pwrseq),
 				     "Failed to get bluetooth pwrseq\n");
 
-	g_btpwr = ctx;
+	WRITE_ONCE(g_btpwr, ctx);
 	platform_set_drvdata(pdev, ctx);
 
 	ret = misc_register(&btpower_miscdev);
 	if (ret) {
-		g_btpwr = NULL;
+		WRITE_ONCE(g_btpwr, NULL);
 		return dev_err_probe(dev, ret, "Failed to register /dev/btpower\n");
 	}
 
@@ -151,7 +151,7 @@ static void qca6390_btpower_remove(struct platform_device *pdev)
 		ctx->powered = false;
 	}
 	mutex_unlock(&ctx->lock);
-	g_btpwr = NULL;
+	WRITE_ONCE(g_btpwr, NULL);
 }
 
 static const struct of_device_id qca6390_btpower_of_match[] = {

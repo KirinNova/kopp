@@ -85,10 +85,17 @@ static irqreturn_t nq_irq_handler(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+static struct nq_dev *nq_from_file(struct file *filp)
+{
+	if (filp && filp->private_data)
+		return container_of(filp->private_data, struct nq_dev, miscdev);
+	return READ_ONCE(g_nq);
+}
+
 static ssize_t nq_dev_read(struct file *filp, char __user *buf,
 			   size_t count, loff_t *offset)
 {
-	struct nq_dev *nq = g_nq;
+	struct nq_dev *nq = nq_from_file(filp);
 	u8 tmp[MAX_BUFFER_SIZE];
 	int ret;
 
@@ -104,15 +111,15 @@ static ssize_t nq_dev_read(struct file *filp, char __user *buf,
 			ret = -EAGAIN;
 			goto out;
 		}
-		nq->release_read = false;
+		WRITE_ONCE(nq->release_read, false);
 		nq_enable_irq(nq);
 		ret = wait_event_interruptible(
 			nq->read_wq,
-			gpiod_get_value_cansleep(nq->irq_gpio) || nq->release_read);
+			gpiod_get_value_cansleep(nq->irq_gpio) || READ_ONCE(nq->release_read));
 		nq_disable_irq_nosync(nq);
 		if (ret)
 			goto out;
-		if (nq->release_read) {
+		if (READ_ONCE(nq->release_read)) {
 			ret = -EIO;
 			goto out;
 		}
@@ -136,7 +143,7 @@ out:
 static ssize_t nq_dev_write(struct file *filp, const char __user *buf,
 			    size_t count, loff_t *offset)
 {
-	struct nq_dev *nq = g_nq;
+	struct nq_dev *nq = nq_from_file(filp);
 	u8 tmp[MAX_BUFFER_SIZE];
 	int ret;
 
@@ -155,7 +162,7 @@ static ssize_t nq_dev_write(struct file *filp, const char __user *buf,
 
 static __poll_t nq_dev_poll(struct file *filp, poll_table *wait)
 {
-	struct nq_dev *nq = g_nq;
+	struct nq_dev *nq = nq_from_file(filp);
 	__poll_t mask = 0;
 
 	if (!nq)
@@ -171,7 +178,7 @@ static __poll_t nq_dev_poll(struct file *filp, poll_table *wait)
 
 static long nq_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
-	struct nq_dev *nq = g_nq;
+	struct nq_dev *nq = nq_from_file(filp);
 
 	if (!nq)
 		return -ENODEV;
@@ -212,7 +219,7 @@ static long nq_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			}
 		} else if (arg == 5) {
 			/* Unblock pending read */
-			nq->release_read = true;
+			WRITE_ONCE(nq->release_read, true);
 			wake_up_interruptible(&nq->read_wq);
 		}
 		return 0;
@@ -292,12 +299,12 @@ static int nq_probe(struct i2c_client *client)
 	nq->miscdev.fops  = &nq_dev_fops;
 	nq->miscdev.mode  = 0666;
 
-	g_nq = nq;
+	WRITE_ONCE(g_nq, nq);
 	i2c_set_clientdata(client, nq);
 
 	ret = misc_register(&nq->miscdev);
 	if (ret) {
-		g_nq = NULL;
+		WRITE_ONCE(g_nq, NULL);
 		return dev_err_probe(dev, ret, "misc_register /dev/nq-nci failed\n");
 	}
 
@@ -310,10 +317,10 @@ static void nq_remove(struct i2c_client *client)
 	struct nq_dev *nq = i2c_get_clientdata(client);
 
 	nq_disable_irq_nosync(nq);
-	nq->release_read = true;
+	WRITE_ONCE(nq->release_read, true);
 	wake_up_interruptible(&nq->read_wq);
 	misc_deregister(&nq->miscdev);
-	g_nq = NULL;
+	WRITE_ONCE(g_nq, NULL);
 }
 
 static const struct of_device_id nq_of_match[] = {

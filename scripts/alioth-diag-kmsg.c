@@ -41,15 +41,18 @@ static void alioth_diag_capture_kmsg(void)
 		total += len;
 	}
 	alioth_diag_buf[total] = '\0';
-	alioth_diag_len = total;
+	smp_wmb();
+	WRITE_ONCE(alioth_diag_len, total);
 	spin_unlock_irqrestore(&alioth_diag_lock, flags);
 }
 
 static void alioth_diag_freeze_work_fn(struct work_struct *work)
 {
 	alioth_diag_capture_kmsg();
-	alioth_diag_frozen = true;
-	pr_info("alioth-ack618: boot kmsg snapshot frozen (%zuB)\n", alioth_diag_len);
+	smp_wmb();
+	WRITE_ONCE(alioth_diag_frozen, true);
+	pr_info("alioth-ack618: boot kmsg snapshot frozen (%zuB)\n",
+		READ_ONCE(alioth_diag_len));
 }
 
 static DECLARE_DELAYED_WORK(alioth_diag_freeze_work, alioth_diag_freeze_work_fn);
@@ -66,10 +69,14 @@ static struct kmsg_dumper alioth_diag_dumper = {
 
 static int alioth_diag_proc_show(struct seq_file *m, void *v)
 {
-	if (!alioth_diag_frozen)
+	size_t len;
+
+	if (!READ_ONCE(alioth_diag_frozen))
 		alioth_diag_capture_kmsg();
-	if (alioth_diag_buf && alioth_diag_len)
-		seq_write(m, alioth_diag_buf, alioth_diag_len);
+	smp_rmb();
+	len = min_t(size_t, READ_ONCE(alioth_diag_len), ALIOTH_DIAG_BUF_SZ - 1);
+	if (alioth_diag_buf && len)
+		seq_write(m, alioth_diag_buf, len);
 	return 0;
 }
 
