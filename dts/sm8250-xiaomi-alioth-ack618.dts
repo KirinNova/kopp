@@ -276,77 +276,76 @@
 			no-map;
 		};
 
-		/* Verified K40 (alioth) stock HyperOS 4 vendor_boot_a PIL memory map:
-		 * removed_region is 0x05700000 (87 MiB, ending 0x86200000) and
-		 * pil_adsp_region sits at 0x8bb00000 (37 MiB). Shifting by +92 MiB
-		 * caused TZ qcom_scm_pas_mem_setup() to reject adsp.mdt with -22. */
+		/* Exact K40 (alioth) HyperOS 4 vendor_boot memory map:
+		 * removed_region is 0x0af00000 (175 MiB, ending 0x8ba00000),
+		 * 92 MiB larger than upstream sm8250.dtsi! */
 		removed_mem: memory@80b00000 {
-			reg = <0x0 0x80b00000 0x0 0x05700000>;
+			reg = <0x0 0x80b00000 0x0 0x0af00000>;
 			no-map;
 		};
 
-		camera_mem: memory@86200000 {
-			reg = <0x0 0x86200000 0x0 0x00500000>;
+		camera_mem: memory@8be00000 {
+			reg = <0x0 0x8be00000 0x0 0x00500000>;
 			no-map;
 		};
 
-		wlan_mem: memory@86700000 {
-			reg = <0x0 0x86700000 0x0 0x00100000>;
+		wlan_mem: memory@8c300000 {
+			reg = <0x0 0x8c300000 0x0 0x00100000>;
 			no-map;
 		};
 
-		ipa_fw_mem: memory@86800000 {
-			reg = <0x0 0x86800000 0x0 0x00010000>;
+		ipa_fw_mem: memory@8c400000 {
+			reg = <0x0 0x8c400000 0x0 0x00010000>;
 			no-map;
 		};
 
-		ipa_gsi_mem: memory@86810000 {
-			reg = <0x0 0x86810000 0x0 0x0000a000>;
+		ipa_gsi_mem: memory@8c410000 {
+			reg = <0x0 0x8c410000 0x0 0x0000a000>;
 			no-map;
 		};
 
-		gpu_mem: memory@8681a000 {
-			reg = <0x0 0x8681a000 0x0 0x00002000>;
+		gpu_mem: memory@8c41a000 {
+			reg = <0x0 0x8c41a000 0x0 0x00002000>;
 			no-map;
 		};
 
-		npu_mem: memory@86900000 {
-			reg = <0x0 0x86900000 0x0 0x00500000>;
+		npu_mem: memory@8c500000 {
+			reg = <0x0 0x8c500000 0x0 0x00500000>;
 			no-map;
 		};
 
-		video_mem: memory@86e00000 {
-			reg = <0x0 0x86e00000 0x0 0x00500000>;
+		video_mem: memory@8ca00000 {
+			reg = <0x0 0x8ca00000 0x0 0x00500000>;
 			no-map;
 		};
 
-		cvp_mem: memory@87300000 {
-			reg = <0x0 0x87300000 0x0 0x00500000>;
+		cvp_mem: memory@8cf00000 {
+			reg = <0x0 0x8cf00000 0x0 0x00500000>;
 			no-map;
 		};
 
-		cdsp_mem: memory@87800000 {
-			reg = <0x0 0x87800000 0x0 0x01400000>;
+		cdsp_mem: memory@8d400000 {
+			reg = <0x0 0x8d400000 0x0 0x01400000>;
 			no-map;
 		};
 
-		slpi_mem: slpi@88c00000 {
-			reg = <0x0 0x88c00000 0x0 0x02f00000>;
+		slpi_mem: slpi@8e800000 {
+			reg = <0x0 0x8e800000 0x0 0x02f00000>;
 			no-map;
 		};
 
-		adsp_mem: adsp@8bb00000 {
-			reg = <0x0 0x8bb00000 0x0 0x02500000>;
+		adsp_mem: adsp@91700000 {
+			reg = <0x0 0x91700000 0x0 0x02500000>;
 			no-map;
 		};
 
-		spss_mem: spss@8e000000 {
-			reg = <0x0 0x8e000000 0x0 0x00100000>;
+		spss_mem: spss@93c00000 {
+			reg = <0x0 0x93c00000 0x0 0x00100000>;
 			no-map;
 		};
 
-		cdsp_secure_heap: cdsp-secure-heap@8e100000 {
-			reg = <0x0 0x8e100000 0x0 0x04600000>;
+		cdsp_secure_heap: cdsp-secure-heap@93d00000 {
+			reg = <0x0 0x93d00000 0x0 0x04600000>;
 			no-map;
 		};
 
