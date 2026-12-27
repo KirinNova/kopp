@@ -7,8 +7,8 @@ OUT="${OUT:-$REPO_ROOT/out-ci}"
 DIST="${DIST:-$REPO_ROOT/dist}"
 DTS_DIR="$SRC/arch/arm64/boot/dts/qcom"
 EXPECTED_KERNEL_RELEASE="6.18.68-Ikun-KirinNova"
-# Known-good BakaSU commit from the successful build of this tree.
-BAKASU_REF="3048ad8f707e6b72bb9f49da910a1a8e703f085a"
+# Follow BakaSU main so every build uses the latest BakaSU.
+BAKASU_BRANCH="main"
 
 # Pin kernel release to exact 6.18.68-Ikun-KirinNova (no trailing '+' or git sha)
 # and stamp real build date/time (CST) instead of 1970 epoch.
@@ -163,22 +163,25 @@ python3 "$REPO_ROOT/scripts/patch-setup-fdt.py" "$SRC/arch/arm64/kernel/setup.c"
 echo "=== Applying SM8250 qcom-pon crash-to-bootloader failsafe ==="
 python3 "$REPO_ROOT/scripts/patch-qcom-pon-failsafe.py" "$SRC/drivers/power/reset/qcom-pon.c"
 
-echo "=== Integrating BakaSU (KernelSU downstream, pinned $BAKASU_REF) ==="
+echo "=== Integrating BakaSU (KernelSU downstream, latest $BAKASU_BRANCH) ==="
 if [ -d "$SRC/KernelSU/.git" ]; then
-  # The cached clone may be left on the previous pinned commit; the upstream
-  # setup script runs 'git pull', which requires a branch, not a detached HEAD.
-  git -C "$SRC/KernelSU" checkout -f main 2>/dev/null || true
+  # The cached clone may be left on an older commit; the upstream setup
+  # script runs 'git pull', which requires a branch, not a detached HEAD.
+  git -C "$SRC/KernelSU" checkout -f "$BAKASU_BRANCH" 2>/dev/null || true
 fi
 bakasu_setup="$(mktemp)"
 trap 'rm -f "$bakasu_setup"' EXIT
 curl -LSsf --retry 8 --retry-delay 5 --retry-all-errors --connect-timeout 20 \
-  "https://raw.githubusercontent.com/Baka-SU/BakaSU/$BAKASU_REF/kernel/setup.sh" -o "$bakasu_setup"
-( cd "$SRC" && bash "$bakasu_setup" "$BAKASU_REF" )
+  "https://raw.githubusercontent.com/Baka-SU/BakaSU/$BAKASU_BRANCH/kernel/setup.sh" -o "$bakasu_setup"
+# No argument tells the setup script to pull and check out its latest main.
+( cd "$SRC" && bash "$bakasu_setup" )
 got_bakasu="$(git -C "$SRC/KernelSU" rev-parse HEAD 2>/dev/null || true)"
-if [ "$got_bakasu" != "$BAKASU_REF" ]; then
-  echo "ERROR: BakaSU checkout is '$got_bakasu', expected '$BAKASU_REF'" >&2
+got_bakasu_branch="$(git -C "$SRC/KernelSU" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+if [ -z "$got_bakasu" ] || [ "$got_bakasu_branch" != "$BAKASU_BRANCH" ]; then
+  echo "ERROR: BakaSU did not check out latest $BAKASU_BRANCH (branch=$got_bakasu_branch commit=$got_bakasu)" >&2
   exit 1
 fi
+echo "BakaSU latest $BAKASU_BRANCH commit: $got_bakasu"
 
 echo "=== Patching BakaSU SELinux allowxperm nlmsg support ==="
 python3 "$REPO_ROOT/scripts/patch_bakasu_nlmsg.py" "$SRC/KernelSU"
