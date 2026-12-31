@@ -709,7 +709,7 @@ static void aw8697_cmd_work_fn(struct work_struct *work)
 			WRITE_ONCE(h->gain, gain);
 		WRITE_ONCE(h->effect_id, val);
 		aw8697_ensure_ram_loaded(h);
-		if (h->ram_loaded) {
+		if (h->ram_loaded && h->ram_waves > 0) {
 			u32 wave = (val < h->ram_waves) ? (val + 1) :
 				   ((val % h->ram_waves) + 1);
 			aw8697_hw_play_ram(h, wave);
@@ -789,7 +789,8 @@ static int aw8697_ff_upload(struct input_dev *dev, struct ff_effect *effect,
 		 * userspace passes custom_data[0] = effect_id via EVIOCSFF and
 		 * reads back duration in custom_data[1] (s) and custom_data[2] (ms).
 		 */
-		if (effect->u.periodic.custom_data &&
+		if (effect->u.periodic.waveform == FF_CUSTOM &&
+		    effect->u.periodic.custom_data &&
 		    effect->u.periodic.custom_len >= AW8697_CUSTOM_DATA_LEN) {
 			u32 play_ms;
 

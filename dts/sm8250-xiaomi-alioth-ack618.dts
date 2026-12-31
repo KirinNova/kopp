@@ -253,8 +253,8 @@
 		ramoops@b0000000 {
 			compatible = "ramoops";
 			reg = <0x0 0xb0000000 0x0 0x00400000>;
-			record-size = <0x0>;
-			console-size = <0x200000>;
+			record-size = <0x40000>;
+			console-size = <0x1c0000>;
 			pmsg-size = <0x200000>;
 			ecc-size = <0x0>;
 			no-map;
@@ -286,68 +286,73 @@
 			no-map;
 		};
 
-		camera_mem: memory@8be00000 {
-			reg = <0x0 0x8be00000 0x0 0x00500000>;
+		/* Verified HyperOS 4 vendor_boot pil_adsp_region@8bb00000 (37 MiB,
+		 * strictly above 175 MiB removed_mem 0x80b00000..0x8ba00000).
+		 * Keep active PIL regions (camera/wlan/gpu/video/cvp) below 0x90000000
+		 * and place deferred cdsp/slpi/cdsp_secure_heap above them (ending
+		 * at 0x98000000, strictly below cont_splash_mem@9c000000). */
+		adsp_mem: adsp@8bb00000 {
+			reg = <0x0 0x8bb00000 0x0 0x02500000>;
 			no-map;
 		};
 
-		wlan_mem: memory@8c300000 {
-			reg = <0x0 0x8c300000 0x0 0x00100000>;
+		spss_mem: spss@8e000000 {
+			reg = <0x0 0x8e000000 0x0 0x00100000>;
 			no-map;
 		};
 
-		ipa_fw_mem: memory@8c400000 {
-			reg = <0x0 0x8c400000 0x0 0x00010000>;
+		camera_mem: memory@8e100000 {
+			reg = <0x0 0x8e100000 0x0 0x00500000>;
 			no-map;
 		};
 
-		ipa_gsi_mem: memory@8c410000 {
-			reg = <0x0 0x8c410000 0x0 0x0000a000>;
+		wlan_mem: memory@8e600000 {
+			reg = <0x0 0x8e600000 0x0 0x00100000>;
 			no-map;
 		};
 
-		gpu_mem: memory@8c41a000 {
-			reg = <0x0 0x8c41a000 0x0 0x00002000>;
+		ipa_fw_mem: memory@8e700000 {
+			reg = <0x0 0x8e700000 0x0 0x00010000>;
 			no-map;
 		};
 
-		npu_mem: memory@8c500000 {
-			reg = <0x0 0x8c500000 0x0 0x00500000>;
+		ipa_gsi_mem: memory@8e710000 {
+			reg = <0x0 0x8e710000 0x0 0x0000a000>;
 			no-map;
 		};
 
-		video_mem: memory@8ca00000 {
-			reg = <0x0 0x8ca00000 0x0 0x00500000>;
+		gpu_mem: memory@8e71a000 {
+			reg = <0x0 0x8e71a000 0x0 0x00002000>;
 			no-map;
 		};
 
-		cvp_mem: memory@8cf00000 {
-			reg = <0x0 0x8cf00000 0x0 0x00500000>;
+		npu_mem: memory@8e800000 {
+			reg = <0x0 0x8e800000 0x0 0x00500000>;
 			no-map;
 		};
 
-		cdsp_mem: memory@8d400000 {
-			reg = <0x0 0x8d400000 0x0 0x01400000>;
+		video_mem: memory@8ed00000 {
+			reg = <0x0 0x8ed00000 0x0 0x00500000>;
 			no-map;
 		};
 
-		slpi_mem: slpi@8e800000 {
-			reg = <0x0 0x8e800000 0x0 0x02f00000>;
+		cvp_mem: memory@8f200000 {
+			reg = <0x0 0x8f200000 0x0 0x00500000>;
 			no-map;
 		};
 
-		adsp_mem: adsp@91700000 {
-			reg = <0x0 0x91700000 0x0 0x02500000>;
+		cdsp_mem: memory@8f700000 {
+			reg = <0x0 0x8f700000 0x0 0x01400000>;
 			no-map;
 		};
 
-		spss_mem: spss@93c00000 {
-			reg = <0x0 0x93c00000 0x0 0x00100000>;
+		slpi_mem: slpi@90b00000 {
+			reg = <0x0 0x90b00000 0x0 0x02f00000>;
 			no-map;
 		};
 
-		cdsp_secure_heap: cdsp-secure-heap@93d00000 {
-			reg = <0x0 0x93d00000 0x0 0x04600000>;
+		cdsp_secure_heap: cdsp-secure-heap@93a00000 {
+			reg = <0x0 0x93a00000 0x0 0x04600000>;
 			no-map;
 		};
 
@@ -1652,6 +1657,7 @@
 };
 
 &venus {
+	firmware-name = "venus.mdt";
 	status = "okay";
 };
 

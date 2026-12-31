@@ -34,6 +34,7 @@ struct fpc1020_dev {
 	bool irq_enabled;
 	bool wakeup_enabled;
 	bool fingerdown_wait;
+	bool power_cfg;
 	struct mutex lock;
 	struct pm_qos_request latency_qos;
 	struct work_struct qos_boost_work;
@@ -410,6 +411,75 @@ static ssize_t clk_enable_store(struct device *dev, struct device_attribute *att
 }
 static DEVICE_ATTR_WO(clk_enable);
 
+static ssize_t vendor_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "fpc\n");
+}
+static DEVICE_ATTR_RO(vendor);
+
+static ssize_t finger_irq_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return irq_show(dev, attr, buf);
+}
+static DEVICE_ATTR_RO(finger_irq);
+
+static ssize_t request_vreg_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return regulator_enable_show(dev, attr, buf);
+}
+
+static ssize_t request_vreg_store(struct device *dev, struct device_attribute *attr,
+				  const char *buf, size_t count)
+{
+	return regulator_enable_store(dev, attr, buf, count);
+}
+static DEVICE_ATTR_RW(request_vreg);
+
+static ssize_t simulate_irq_store(struct device *dev, struct device_attribute *attr,
+				  const char *buf, size_t count)
+{
+	struct fpc1020_dev *fpc = dev_get_drvdata(dev);
+
+	pm_wakeup_event(fpc->dev, 1000);
+	sysfs_notify(&fpc->dev->kobj, NULL, "irq");
+	return count;
+}
+static DEVICE_ATTR_WO(simulate_irq);
+
+static ssize_t power_cfg_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct fpc1020_dev *fpc = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(fpc->power_cfg) ? 1 : 0);
+}
+
+static ssize_t power_cfg_store(struct device *dev, struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct fpc1020_dev *fpc = dev_get_drvdata(dev);
+	unsigned int val;
+
+	if (kstrtouint(buf, 0, &val))
+		return -EINVAL;
+
+	mutex_lock(&fpc->lock);
+	fpc->power_cfg = !!val;
+	if (fpc->vdd) {
+		if (val && !fpc->vdd_enabled) {
+			if (regulator_enable(fpc->vdd) == 0) {
+				fpc->vdd_enabled = true;
+				usleep_range(10000, 11000);
+			}
+		} else if (!val && fpc->vdd_enabled) {
+			regulator_disable(fpc->vdd);
+			fpc->vdd_enabled = false;
+		}
+	}
+	mutex_unlock(&fpc->lock);
+	return count;
+}
+static DEVICE_ATTR_RW(power_cfg);
+
 static struct attribute *fpc1020_attrs[] = {
 	&dev_attr_irq.attr,
 	&dev_attr_irq_enable.attr,
@@ -420,6 +490,11 @@ static struct attribute *fpc1020_attrs[] = {
 	&dev_attr_device_prepare.attr,
 	&dev_attr_fingerdown_wait.attr,
 	&dev_attr_clk_enable.attr,
+	&dev_attr_vendor.attr,
+	&dev_attr_finger_irq.attr,
+	&dev_attr_request_vreg.attr,
+	&dev_attr_simulate_irq.attr,
+	&dev_attr_power_cfg.attr,
 	NULL,
 };
 

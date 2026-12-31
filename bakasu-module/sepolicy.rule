@@ -207,6 +207,8 @@ allow radio vendor_frc_prop file { read open getattr map }
 allow joyose_app vendor_display_prop file { read open getattr map }
 allow system_app vendor_turbosched_prop file { read open getattr map }
 
-# 17. IR blaster (/dev/lirc0) and NFC mcd_data_file read under Enforcing
+# 17. IR blaster (/dev/lirc0), Venus video_device, and mcd_data_file read under Enforcing
 allow hal_ir_default device chr_file { open read write ioctl getattr }
+allow mediacodec video_device chr_file { open read write ioctl map getattr }
 allow nfc mcd_data_file file { read open getattr }
+allow priv_app mcd_data_file file { read open getattr }

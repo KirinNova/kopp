@@ -16,6 +16,7 @@
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
+#include <linux/sysfs.h>
 #include <linux/workqueue.h>
 
 /* PM8150B SMB5 Charger registers (SPMI pmic@2) */
@@ -117,6 +118,7 @@ struct pm8150b_batt {
 	struct power_supply *batt_psy;
 	struct power_supply *usb_psy;
 	struct power_supply *wls_psy;
+	struct power_supply *bms_psy;
 	struct power_supply *tcpm_psy;
 	struct gpio_desc *ncp_en_gpio;
 	struct gpio_desc *ncp_pass_gpio;
@@ -142,6 +144,11 @@ struct pm8150b_batt {
 	int offline_debounce;
 	unsigned long last_icl_retry;
 	unsigned long last_batt_notify;
+	bool input_suspend;
+	bool night_charging;
+	u32 smart_batt;
+	u32 pd_authentication;
+	u32 bms_authentic;
 };
 
 static int pm8150b_read_u16(struct regmap *rm, unsigned int reg, u16 *out)
@@ -323,6 +330,32 @@ static int pm8150b_batt_get_prop(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_STATUS:
 		val->intval = pm8150b_batt_get_status(b);
 		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_TYPE:
+		if (!pm8150b_usbin_present(b) || pm8150b_otg_active(b)) {
+			val->intval = POWER_SUPPLY_CHARGE_TYPE_NONE;
+			return 0;
+		}
+		if (regmap_read(b->regmap, SMB5_CHGR_BATTERY_CHARGER_STATUS_1, &u8val)) {
+			val->intval = POWER_SUPPLY_CHARGE_TYPE_UNKNOWN;
+			return 0;
+		}
+		switch (u8val & SMB5_CHGR_STATUS_MASK) {
+		case SMB5_CHGR_TRICKLE:
+		case SMB5_CHGR_PRE:
+			val->intval = POWER_SUPPLY_CHARGE_TYPE_TRICKLE;
+			break;
+		case SMB5_CHGR_FAST:
+		case SMB5_CHGR_FULLON:
+			val->intval = POWER_SUPPLY_CHARGE_TYPE_FAST;
+			break;
+		case SMB5_CHGR_TAPER:
+			val->intval = POWER_SUPPLY_CHARGE_TYPE_ADAPTIVE;
+			break;
+		default:
+			val->intval = POWER_SUPPLY_CHARGE_TYPE_NONE;
+			break;
+		}
+		return 0;
 	case POWER_SUPPLY_PROP_PRESENT:
 		val->intval = 1;
 		return 0;
@@ -465,9 +498,10 @@ static void pm8150b_configure_charger(struct pm8150b_batt *b)
 	regmap_write(b->regmap, SMB5_CHGR_FLOAT_VOLTAGE_CFG,
 		     (target_fv_uv - SMB5_FV_MIN_UV) / SMB5_FV_STEP_UV);
 
-	/* Keep USBIN unsuspended for system power path; gate battery charging by JEITA */
+	/* Honor userspace input_suspend; otherwise keep USBIN unsuspended */
 	regmap_update_bits(b->regmap, SMB5_USBIN_CMD_IL,
-			   SMB5_USBIN_SUSPEND_BIT, 0);
+			   SMB5_USBIN_SUSPEND_BIT,
+			   READ_ONCE(b->input_suspend) ? SMB5_USBIN_SUSPEND_BIT : 0);
 	regmap_update_bits(b->regmap, SMB5_CHGR_CHARGING_ENABLE_CMD,
 			   SMB5_CHARGING_ENABLE_CMD_BIT,
 			   jeita_chg_en ? SMB5_CHARGING_ENABLE_CMD_BIT : 0);
@@ -647,6 +681,7 @@ static int pm8150b_wls_get_prop(struct power_supply *psy,
 
 static enum power_supply_property pm8150b_batt_props[] = {
 	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_CHARGE_TYPE,
 	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_HEALTH,
 	POWER_SUPPLY_PROP_TECHNOLOGY,
@@ -701,12 +736,268 @@ static const struct power_supply_desc pm8150b_usb_desc = {
 	.get_property = pm8150b_usb_get_prop,
 };
 
+static enum power_supply_property pm8150b_bms_props[] = {
+	POWER_SUPPLY_PROP_CAPACITY,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_TEMP,
+	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+	POWER_SUPPLY_PROP_CHARGE_FULL,
+	POWER_SUPPLY_PROP_CHARGE_COUNTER,
+	POWER_SUPPLY_PROP_CYCLE_COUNT,
+};
+
 static const struct power_supply_desc pm8150b_wls_desc = {
 	.name = "wireless",
 	.type = POWER_SUPPLY_TYPE_WIRELESS,
 	.properties = pm8150b_wls_props,
 	.num_properties = ARRAY_SIZE(pm8150b_wls_props),
 	.get_property = pm8150b_wls_get_prop,
+};
+
+static const struct power_supply_desc pm8150b_bms_desc = {
+	.name = "bms",
+	.type = POWER_SUPPLY_TYPE_UNKNOWN,
+	.properties = pm8150b_bms_props,
+	.num_properties = ARRAY_SIZE(pm8150b_bms_props),
+	.get_property = pm8150b_batt_get_prop,
+};
+
+/* Xiaomi charge_logger / micharge sysfs compatibility attributes */
+static inline struct pm8150b_batt *pm8150b_from_psy_dev(struct device *dev)
+{
+	struct power_supply *psy = dev_get_drvdata(dev);
+
+	return psy ? power_supply_get_drvdata(psy) : NULL;
+}
+
+static ssize_t input_suspend_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+
+	if (!b)
+		return -ENODEV;
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(b->input_suspend) ? 1 : 0);
+}
+
+static ssize_t input_suspend_store(struct device *dev, struct device_attribute *attr,
+				   const char *buf, size_t count)
+{
+	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+
+	if (!b)
+		return -ENODEV;
+	unsigned int val;
+
+	if (kstrtouint(buf, 0, &val))
+		return -EINVAL;
+	WRITE_ONCE(b->input_suspend, !!val);
+	regmap_update_bits(b->regmap, SMB5_USBIN_CMD_IL,
+			   SMB5_USBIN_SUSPEND_BIT,
+			   val ? SMB5_USBIN_SUSPEND_BIT : 0);
+	return count;
+}
+static DEVICE_ATTR_RW(input_suspend);
+
+static ssize_t night_charging_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+
+	if (!b)
+		return -ENODEV;
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(b->night_charging) ? 1 : 0);
+}
+
+static ssize_t night_charging_store(struct device *dev, struct device_attribute *attr,
+				    const char *buf, size_t count)
+{
+	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+
+	if (!b)
+		return -ENODEV;
+	unsigned int val;
+
+	if (kstrtouint(buf, 0, &val))
+		return -EINVAL;
+	WRITE_ONCE(b->night_charging, !!val);
+	return count;
+}
+static DEVICE_ATTR_RW(night_charging);
+
+static ssize_t smart_batt_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+
+	if (!b)
+		return -ENODEV;
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(b->smart_batt));
+}
+
+static ssize_t smart_batt_store(struct device *dev, struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+
+	if (!b)
+		return -ENODEV;
+	unsigned int val;
+
+	if (kstrtouint(buf, 0, &val))
+		return -EINVAL;
+	WRITE_ONCE(b->smart_batt, val);
+	return count;
+}
+static DEVICE_ATTR_RW(smart_batt);
+
+static struct attribute *pm8150b_batt_extra_attrs[] = {
+	&dev_attr_input_suspend.attr,
+	&dev_attr_night_charging.attr,
+	&dev_attr_smart_batt.attr,
+	NULL,
+};
+static const struct attribute_group pm8150b_batt_attr_group = {
+	.attrs = pm8150b_batt_extra_attrs,
+};
+static const struct attribute_group *pm8150b_batt_attr_groups[] = {
+	&pm8150b_batt_attr_group,
+	NULL,
+};
+
+static ssize_t typec_mode_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+
+	if (!b)
+		return -ENODEV;
+
+	if (pm8150b_otg_active(b))
+		return sysfs_emit(buf, "Source attached\n");
+	if (pm8150b_usb_online(b))
+		return sysfs_emit(buf, "Sink attached\n");
+	return sysfs_emit(buf, "Nothing attached\n");
+}
+static DEVICE_ATTR_RO(typec_mode);
+
+static ssize_t real_type_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+
+	if (!b)
+		return -ENODEV;
+	bool pd_active = false;
+	int pd_uv = 0, pd_ua = 0;
+
+	if (!pm8150b_usb_online(b))
+		return sysfs_emit(buf, "Unknown\n");
+	pm8150b_query_tcpm(b, &pd_active, &pd_uv, &pd_ua);
+	if (pd_active)
+		return sysfs_emit(buf, "USB_PD\n");
+	switch (pm8150b_get_usb_type(b)) {
+	case POWER_SUPPLY_USB_TYPE_DCP:
+		return sysfs_emit(buf, "USB_DCP\n");
+	case POWER_SUPPLY_USB_TYPE_CDP:
+		return sysfs_emit(buf, "USB_CDP\n");
+	case POWER_SUPPLY_USB_TYPE_SDP:
+		return sysfs_emit(buf, "USB\n");
+	default:
+		return sysfs_emit(buf, "Unknown\n");
+	}
+}
+static DEVICE_ATTR_RO(real_type);
+
+static ssize_t pd_authentication_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+
+	if (!b)
+		return -ENODEV;
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(b->pd_authentication));
+}
+
+static ssize_t pd_authentication_store(struct device *dev, struct device_attribute *attr,
+				       const char *buf, size_t count)
+{
+	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+
+	if (!b)
+		return -ENODEV;
+	unsigned int val;
+
+	if (kstrtouint(buf, 0, &val))
+		return -EINVAL;
+	WRITE_ONCE(b->pd_authentication, val);
+	return count;
+}
+static DEVICE_ATTR_RW(pd_authentication);
+
+static struct attribute *pm8150b_usb_extra_attrs[] = {
+	&dev_attr_typec_mode.attr,
+	&dev_attr_real_type.attr,
+	&dev_attr_pd_authentication.attr,
+	NULL,
+};
+static const struct attribute_group pm8150b_usb_attr_group = {
+	.attrs = pm8150b_usb_extra_attrs,
+};
+static const struct attribute_group *pm8150b_usb_attr_groups[] = {
+	&pm8150b_usb_attr_group,
+	NULL,
+};
+
+static ssize_t resistance_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "100000\n");
+}
+static DEVICE_ATTR_RO(resistance);
+
+static ssize_t soh_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "100\n");
+}
+static DEVICE_ATTR_RO(soh);
+
+static ssize_t authentic_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+
+	if (!b)
+		return -ENODEV;
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(b->bms_authentic));
+}
+
+static ssize_t authentic_store(struct device *dev, struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+
+	if (!b)
+		return -ENODEV;
+	unsigned int val;
+
+	if (kstrtouint(buf, 0, &val))
+		return -EINVAL;
+	WRITE_ONCE(b->bms_authentic, val);
+	return count;
+}
+static DEVICE_ATTR_RW(authentic);
+
+static struct attribute *pm8150b_bms_extra_attrs[] = {
+	&dev_attr_resistance.attr,
+	&dev_attr_soh.attr,
+	&dev_attr_authentic.attr,
+	NULL,
+};
+static const struct attribute_group pm8150b_bms_attr_group = {
+	.attrs = pm8150b_bms_extra_attrs,
+};
+static const struct attribute_group *pm8150b_bms_attr_groups[] = {
+	&pm8150b_bms_attr_group,
+	NULL,
 };
 
 static void pm8150b_update_usb_wakeup(struct pm8150b_batt *b,
@@ -848,6 +1139,7 @@ static int pm8150b_batt_probe(struct platform_device *pdev)
 	b->last_chg_status = -1;
 	b->jeita_zone = JEITA_NORMAL;
 	b->fv_uv = SMB5_FV_NORMAL_UV;
+	b->bms_authentic = 1;
 	b->last_batt_notify = jiffies;
 	b->regmap = dev_get_regmap(pdev->dev.parent, NULL);
 	if (!b->regmap)
@@ -901,23 +1193,33 @@ static int pm8150b_batt_probe(struct platform_device *pdev)
 	psy_cfg.drv_data = b;
 	psy_cfg.fwnode = dev_fwnode(&pdev->dev);
 
+	psy_cfg.attr_grp = pm8150b_batt_attr_groups;
 	b->batt_psy = devm_power_supply_register(&pdev->dev, &pm8150b_batt_desc,
 						 &psy_cfg);
 	if (IS_ERR(b->batt_psy))
 		return dev_err_probe(&pdev->dev, PTR_ERR(b->batt_psy),
 				     "failed to register battery psy\n");
 
+	psy_cfg.attr_grp = pm8150b_usb_attr_groups;
 	b->usb_psy = devm_power_supply_register(&pdev->dev, &pm8150b_usb_desc,
 						&psy_cfg);
 	if (IS_ERR(b->usb_psy))
 		return dev_err_probe(&pdev->dev, PTR_ERR(b->usb_psy),
 				     "failed to register usb psy\n");
 
+	psy_cfg.attr_grp = NULL;
 	b->wls_psy = devm_power_supply_register(&pdev->dev, &pm8150b_wls_desc,
 						&psy_cfg);
 	if (IS_ERR(b->wls_psy))
 		return dev_err_probe(&pdev->dev, PTR_ERR(b->wls_psy),
 				     "failed to register wireless psy\n");
+
+	psy_cfg.attr_grp = pm8150b_bms_attr_groups;
+	b->bms_psy = devm_power_supply_register(&pdev->dev, &pm8150b_bms_desc,
+						&psy_cfg);
+	if (IS_ERR(b->bms_psy))
+		return dev_err_probe(&pdev->dev, PTR_ERR(b->bms_psy),
+				     "failed to register bms psy\n");
 
 	regmap_read(b->regmap, FG_BATT_SOC_MONOTONIC_SOC, &soc);
 	pm8150b_read_u16(b->regmap, FG_BATT_INFO_VBATT_LSB, &vbatt);

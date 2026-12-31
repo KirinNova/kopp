@@ -68,6 +68,15 @@ done
 # Bring up ADSP remoteproc only; keep cdsp & slpi deferred until HyperOS 4 TZ/XPU
 # PIL layout is verified from device vendor_boot/ELF headers (starting cdsp/slpi with
 # mismatched TZ regions triggers an XPU violation and reboots into Fastboot).
+if [ -r /vendor/firmware_mnt/image/adsp.mdt ]; then
+    mkdir -p /dev/alioth_fw 2>/dev/null || true
+    for _afw in /vendor/firmware_mnt/image/adsp.mdt /vendor/firmware_mnt/image/adsp.b*; do
+        [ -r "$_afw" ] || continue
+        ln -sf "$_afw" "/dev/alioth_fw/$(basename "$_afw")" 2>/dev/null || true
+    done
+    [ -w /sys/module/firmware_class/parameters/path ] && \
+        echo /dev/alioth_fw > /sys/module/firmware_class/parameters/path 2>/dev/null || true
+fi
 for rp in /sys/class/remoteproc/remoteproc*; do
     [ -r "$rp/name" ] || continue
     if [ "$(cat "$rp/name" 2>/dev/null)" = "adsp" ]; then
@@ -138,43 +147,8 @@ fi
         done
     fi
 
-    # Always ensure CAMERA_ICP.elf is staged even if camera.ko loaded before /vendor/firmware_mnt mounted
-    if [ ! -r /dev/alioth_fw/CAMERA_ICP.elf ]; then
-        mkdir -p /dev/alioth_fw 2>/dev/null || true
-        for _icp in /vendor/firmware/CAMERA_ICP.elf /vendor/firmware_mnt/image/CAMERA_ICP.elf /vendor/firmware/CAMERA_ICP_170.elf; do
-            if [ -r "$_icp" ]; then
-                ln -sf "$_icp" /dev/alioth_fw/CAMERA_ICP.elf 2>/dev/null || true
-                break
-            fi
-        done
-        [ -w /sys/module/firmware_class/parameters/path ] && \
-            echo /dev/alioth_fw > /sys/module/firmware_class/parameters/path 2>/dev/null || true
-    fi
-
-    # Fallback insmod for out-of-tree Spectra 480 CamX (camera.ko) and restart camera HAL if loaded late
-    if [ ! -d /sys/module/camera ]; then
-        SCRIPT_DIR="${0%/*}"
-        for cam_ko in "$SCRIPT_DIR/camera.ko" /data/adb/alioth_ack618_rt/camera.ko /alioth_payload/camera.ko /data/adb/modules/alioth_ack618/camera.ko; do
-            if [ -r "$cam_ko" ]; then
-                if insmod "$cam_ko" 2>>"$LOG"; then
-                    echo "service.sh loaded $cam_ko" >> "$LOG"
-                    for _vdev in /dev/video* /dev/media* /dev/v4l-subdev*; do
-                        [ -c "$_vdev" ] || continue
-                        chown system:camera "$_vdev" 2>/dev/null || true
-                        chmod 0660 "$_vdev" 2>/dev/null || true
-                        chcon u:object_r:video_device:s0 "$_vdev" 2>/dev/null || true
-                    done
-                    for _csvc in vendor.camera-provider-2-4 vendor.camera-provider-2-7 vendor.camera-provider cameraserver; do
-                        if [ -n "$(getprop "init.svc.$_csvc" 2>/dev/null)" ]; then
-                            setprop ctl.restart "$_csvc" 2>/dev/null || true
-                            echo "restarted $_csvc after late camera.ko load" >> "$LOG"
-                        fi
-                    done
-                fi
-                break
-            fi
-        done
-    fi
+    # Camera (camera.ko) and Venus (qcom-venus) run in their own isolated background
+    # subshells below so neither can ever stall SDX55M 5G modem bring-up.
 
     for _m in $(seq 1 60); do
         [ -c /dev/wwan0firehose0 ] && break
@@ -303,6 +277,79 @@ fi
     fi
 ) &
 
+# Bring up Venus hardware video codec in an isolated post-boot subshell (split venus.mdt + venus.bXX)
+(
+    if [ -r /vendor/firmware_mnt/image/venus.mdt ] && [ -d /sys/bus/platform/devices/aa00000.video-codec ] && [ ! -d /sys/bus/platform/drivers/qcom-venus/aa00000.video-codec ]; then
+        mkdir -p /dev/alioth_fw 2>/dev/null || true
+        for _vfw in /vendor/firmware_mnt/image/venus.mdt /vendor/firmware_mnt/image/venus.b*; do
+            [ -r "$_vfw" ] || continue
+            ln -sf "$_vfw" "/dev/alioth_fw/$(basename "$_vfw")" 2>/dev/null || true
+        done
+        [ -w /sys/module/firmware_class/parameters/path ] && \
+            echo /dev/alioth_fw > /sys/module/firmware_class/parameters/path 2>/dev/null || true
+        if echo aa00000.video-codec > /sys/bus/platform/drivers/qcom-venus/bind 2>>"$LOG"; then
+            echo "Rebound qcom-venus (aa00000.video-codec) post-boot" >> "$LOG"
+            for _vdev in /dev/video*; do
+                [ -c "$_vdev" ] || continue
+                chmod 0666 "$_vdev" 2>/dev/null || true
+                chcon u:object_r:video_device:s0 "$_vdev" 2>/dev/null || true
+            done
+            for _msvc in vendor.qti.media.c2@1.0-service vendor.media.omx media.codec; do
+                if [ -n "$(getprop "init.svc.$_msvc" 2>/dev/null)" ]; then
+                    setprop ctl.restart "$_msvc" 2>/dev/null || true
+                    echo "restarted $_msvc after qcom-venus bind" >> "$LOG"
+                fi
+            done
+        else
+            echo "WARN: qcom-venus post-boot bind failed" >> "$LOG"
+        fi
+    fi
+) &
+
+# Bring up Spectra 480 CamX (camera.ko) in an isolated post-boot subshell after desktop/ADB are up
+(
+    if [ ! -r /dev/alioth_fw/CAMERA_ICP.elf ]; then
+        mkdir -p /dev/alioth_fw 2>/dev/null || true
+        for _icp in /vendor/firmware/CAMERA_ICP.elf /vendor/firmware_mnt/image/CAMERA_ICP.elf /vendor/firmware/CAMERA_ICP_170.elf; do
+            if [ -r "$_icp" ]; then
+                ln -sf "$_icp" /dev/alioth_fw/CAMERA_ICP.elf 2>/dev/null || true
+                break
+            fi
+        done
+        [ -w /sys/module/firmware_class/parameters/path ] && \
+            echo /dev/alioth_fw > /sys/module/firmware_class/parameters/path 2>/dev/null || true
+    fi
+    if [ ! -d /sys/module/camera ]; then
+        SCRIPT_DIR="${0%/*}"
+        for cam_ko in "$SCRIPT_DIR/camera.ko" /data/adb/alioth_ack618_rt/camera.ko /alioth_payload/camera.ko /data/adb/modules/alioth_ack618/camera.ko; do
+            if [ -r "$cam_ko" ]; then
+                insmod "$cam_ko" 2>>"$LOG" && echo "service.sh loaded $cam_ko" >> "$LOG"
+                break
+            fi
+        done
+    fi
+    if [ -d /sys/module/camera ]; then
+        for _vdev in /dev/video*; do
+            [ -c "$_vdev" ] || continue
+            chown system:camera "$_vdev" 2>/dev/null || true
+            chmod 0666 "$_vdev" 2>/dev/null || true
+            chcon u:object_r:video_device:s0 "$_vdev" 2>/dev/null || true
+        done
+        for _vdev in /dev/media* /dev/v4l-subdev*; do
+            [ -c "$_vdev" ] || continue
+            chown system:camera "$_vdev" 2>/dev/null || true
+            chmod 0660 "$_vdev" 2>/dev/null || true
+            chcon u:object_r:video_device:s0 "$_vdev" 2>/dev/null || true
+        done
+        for _csvc in vendor.camera-provider-2-4 vendor.camera-provider-2-7 vendor.camera-provider cameraserver; do
+            if [ -n "$(getprop "init.svc.$_csvc" 2>/dev/null)" ]; then
+                setprop ctl.restart "$_csvc" 2>/dev/null || true
+                echo "restarted $_csvc post-boot after camera.ko" >> "$LOG"
+            fi
+        done
+    fi
+) &
+
 # Re-assert panel0-backlight, PM8150L torch LED, and /dev/esoc-0 permissions/labels
 # after sys.boot_completed (init/ueventd restorecon can revert early post-fs-data labels)
 if [ -d /sys/class/backlight/panel0-backlight ]; then
@@ -324,6 +371,7 @@ for vdir in /sys/class/leds/vibrator /sys/bus/i2c/devices/*-005a; do
         chmod 0664 "$VREAL/$vf" 2>/dev/null || true
         chcon u:object_r:sysfs_leds:s0 "$VREAL/$vf" 2>/dev/null || true
     done
+    [ -e "$VREAL/custom_wave" ] && chmod 0666 "$VREAL/custom_wave" 2>/dev/null || true
 done
 if [ -c /dev/aw8697_haptic ]; then
     chown system:system /dev/aw8697_haptic 2>/dev/null || true
@@ -339,7 +387,13 @@ for led in /sys/class/leds/*flash* /sys/class/leds/*torch*; do
         chcon u:object_r:sysfs_leds:s0 "$LED_REAL/$f" 2>/dev/null || true
     done
 done
-for vdev in /dev/video* /dev/media* /dev/v4l-subdev*; do
+for vdev in /dev/video*; do
+    [ -c "$vdev" ] || continue
+    chown system:camera "$vdev" 2>/dev/null || true
+    chmod 0666 "$vdev" 2>/dev/null || true
+    chcon u:object_r:video_device:s0 "$vdev" 2>/dev/null || true
+done
+for vdev in /dev/media* /dev/v4l-subdev*; do
     [ -c "$vdev" ] || continue
     chown system:camera "$vdev" 2>/dev/null || true
     chmod 0660 "$vdev" 2>/dev/null || true
@@ -348,6 +402,28 @@ done
 if [ -c /dev/esoc-0 ]; then
     chown system:radio /dev/esoc-0 2>/dev/null || true
     chmod 0660 /dev/esoc-0 2>/dev/null || true
+fi
+if [ -c /dev/lirc0 ]; then
+    chown system:system /dev/lirc0 2>/dev/null || true
+    chmod 0660 /dev/lirc0 2>/dev/null || true
+fi
+FPC_DIR=""
+if [ -d /sys/devices/platform/soc/soc:fingerprint_fpc ]; then
+    FPC_DIR=/sys/devices/platform/soc/soc:fingerprint_fpc
+elif [ -d /sys/devices/platform/soc/soc:fpc1020 ]; then
+    FPC_DIR=/sys/devices/platform/soc/soc:fpc1020
+fi
+if [ -n "$FPC_DIR" ]; then
+    for f in irq_enable wakeup_enable hw_reset regulator_enable compatible_all device_prepare fingerdown_wait clk_enable request_vreg simulate_irq power_cfg; do
+        [ -e "$FPC_DIR/$f" ] || continue
+        chown system:system "$FPC_DIR/$f" 2>/dev/null || true
+        chmod 0664 "$FPC_DIR/$f" 2>/dev/null || true
+    done
+    for f in irq finger_irq vendor; do
+        [ -e "$FPC_DIR/$f" ] || continue
+        chown system:system "$FPC_DIR/$f" 2>/dev/null || true
+        chmod 0444 "$FPC_DIR/$f" 2>/dev/null || true
+    done
 fi
 
 # Re-assert DWC3 runtime PM awake after boot_completed so ADB stays connected
