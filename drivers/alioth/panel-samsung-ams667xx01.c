@@ -22,6 +22,10 @@ static bool cont_splash = true;
 module_param_named(cont_splash, cont_splash, bool, 0444);
 MODULE_PARM_DESC(cont_splash, "Adopt live bootloader AMS667XX01 panel state on first boot");
 
+/* Official k11a_panel.dtsi: mi,mdss-dsi-panel-dc-threshold = <440> */
+#define ALIOTH_MAX_BRIGHTNESS 2047
+#define ALIOTH_DC_THRESHOLD   440
+
 struct ams667xx01 {
 	struct drm_panel panel;
 	struct drm_connector *connector;
@@ -36,6 +40,9 @@ struct ams667xx01 {
 	bool prepared;
 	bool cont_splash_done;
 	bool splash_adopted;
+	bool dimming_on;
+	bool dc_enable;
+	bool hbm_mode;
 };
 
 static struct ams667xx01 *g_alioth_panel_ctx;
@@ -146,6 +153,56 @@ static void alioth_dcs_write2(struct mipi_dsi_multi_context *ctx,
 			cmd, val, ret);
 		ctx->accum_err = ret;
 	}
+}
+
+/*
+ * Official Xiaomi K40 (k11a-38-08-0a-dsc-cmd.dtsi):
+ *   mi,mdss-dsi-bl-dcs-big-endian-type;
+ *   39 01 00 00 00 00 03 51 07 FF  (MIPI_DSI_DCS_LONG_WRITE, big-endian [hi, lo], HS)
+ * Upstream mipi_dsi_dcs_set_display_brightness_large() sends little-endian [lo, hi],
+ * which scrambles MSB/LSB on AMS667XX01 and breaks brightness control and wake restore.
+ */
+static int ams667xx01_set_brightness_locked(struct ams667xx01 *ctx, u16 br)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	u16 hw_br = min_t(u16, br, ALIOTH_MAX_BRIGHTNESS);
+	u8 payload[3];
+	struct mipi_dsi_msg msg = {
+		.channel = dsi->channel,
+		.type = MIPI_DSI_DCS_LONG_WRITE,
+		.flags = 0,
+		.tx_buf = payload,
+		.tx_len = sizeof(payload),
+	};
+	ssize_t ret;
+
+	if (ctx->dc_enable && hw_br > 0 && hw_br < ALIOTH_DC_THRESHOLD)
+		hw_br = ALIOTH_DC_THRESHOLD;
+
+	payload[0] = MIPI_DCS_SET_DISPLAY_BRIGHTNESS;
+	payload[1] = (hw_br >> 8) & 0xff;
+	payload[2] = hw_br & 0xff;
+
+	ret = dsi->host->ops->transfer(dsi->host, &msg);
+	return ret < 0 ? (int)ret : 0;
+}
+
+static int ams667xx01_set_ctrl_display_locked(struct ams667xx01 *ctx, u8 val,
+					      bool hs_mode)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi;
+	const u8 payload[2] = { MIPI_DCS_WRITE_CONTROL_DISPLAY, val };
+	struct mipi_dsi_msg msg = {
+		.channel = dsi->channel,
+		.type = MIPI_DSI_DCS_LONG_WRITE,
+		.flags = hs_mode ? 0 : MIPI_DSI_MSG_USE_LPM,
+		.tx_buf = payload,
+		.tx_len = sizeof(payload),
+	};
+	ssize_t ret;
+
+	ret = dsi->host->ops->transfer(dsi->host, &msg);
+	return ret < 0 ? (int)ret : 0;
 }
 
 /*
@@ -351,6 +408,9 @@ static int alioth_init_sequence(struct ams667xx01 *ctx)
 	alioth_dcs_write2(&dsi_ctx, 0xb0, 0x05);
 	alioth_dcs_write2(&dsi_ctx, 0xb7, 0x93);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+	mutex_lock(&ctx->lock);
+	ctx->dimming_on = false;
+	mutex_unlock(&ctx->lock);
 	alioth_dcs_write2(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
 	/* Match official k11a.dtsi: 0x51 0x00 0x00 before 0x29, 0x60 fps select after 0x29 */
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
@@ -549,6 +609,10 @@ static int ams667xx01_enable(struct drm_panel *panel)
 			dev_info(dev, "AMS667XX01 splash enable fps %uHz rc=%d\n",
 				 want_fps, ret);
 		}
+		if (ctx->prepared && !ctx->dimming_on) {
+			ams667xx01_set_ctrl_display_locked(ctx, ctx->hbm_mode ? 0xe8 : 0x28, true);
+			ctx->dimming_on = true;
+		}
 		mutex_unlock(&ctx->lock);
 		return 0;
 	}
@@ -590,9 +654,9 @@ static int ams667xx01_enable(struct drm_panel *panel)
 			br = ctx->last_nonzero_bl ? ctx->last_nonzero_bl : 1023;
 			bl->props.brightness = br;
 		}
-		dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-		mipi_dsi_dcs_set_display_brightness_large(dsi, br);
-		dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+		ams667xx01_set_ctrl_display_locked(ctx, ctx->hbm_mode ? 0xe8 : 0x28, true);
+		ctx->dimming_on = true;
+		ams667xx01_set_brightness_locked(ctx, br);
 		mutex_unlock(&ctx->lock);
 		dev_info(dev, "AMS667XX01 enabled (fps=%u, bl=%u)\n",
 			 want_fps, br);
@@ -702,10 +766,11 @@ static int ams667xx01_bl_update_status(struct backlight_device *bl)
 		return 0;
 	}
 
-	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-
-	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	if (!ctx->dimming_on && brightness > 0) {
+		ams667xx01_set_ctrl_display_locked(ctx, ctx->hbm_mode ? 0xe8 : 0x28, true);
+		ctx->dimming_on = true;
+	}
+	ret = ams667xx01_set_brightness_locked(ctx, brightness);
 	mutex_unlock(&ctx->lock);
 	if (ret < 0) {
 		dev_err_ratelimited(&dsi->dev, "AMS667XX01 bl=%u failed: %d\n",
@@ -721,19 +786,148 @@ static const struct backlight_ops ams667xx01_bl_ops = {
 	.update_status = ams667xx01_bl_update_status,
 };
 
+static ssize_t dc_enable_show(struct device *dev, struct device_attribute *attr,
+			      char *buf)
+{
+	struct backlight_device *bl = to_backlight_device(dev);
+	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct ams667xx01 *ctx = mipi_dsi_get_drvdata(dsi);
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(ctx->dc_enable) ? 1 : 0);
+}
+
+static ssize_t dc_enable_store(struct device *dev, struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct backlight_device *bl = to_backlight_device(dev);
+	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct ams667xx01 *ctx = mipi_dsi_get_drvdata(dsi);
+	bool en;
+	int ret;
+
+	ret = kstrtobool(buf, &en);
+	if (ret)
+		return ret;
+
+	mutex_lock(&ctx->lock);
+	ctx->dc_enable = en;
+	if (ctx->prepared) {
+		u16 br = backlight_get_brightness(bl);
+
+		if (br > 0)
+			ams667xx01_set_brightness_locked(ctx, br);
+	}
+	mutex_unlock(&ctx->lock);
+	return count;
+}
+static DEVICE_ATTR_RW(dc_enable);
+
+static ssize_t dc_threshold_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", ALIOTH_DC_THRESHOLD);
+}
+static DEVICE_ATTR_RO(dc_threshold);
+
+static ssize_t dimming_show(struct device *dev, struct device_attribute *attr,
+			    char *buf)
+{
+	struct backlight_device *bl = to_backlight_device(dev);
+	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct ams667xx01 *ctx = mipi_dsi_get_drvdata(dsi);
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(ctx->dimming_on) ? 1 : 0);
+}
+
+static ssize_t dimming_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct backlight_device *bl = to_backlight_device(dev);
+	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct ams667xx01 *ctx = mipi_dsi_get_drvdata(dsi);
+	bool en;
+	int ret;
+
+	ret = kstrtobool(buf, &en);
+	if (ret)
+		return ret;
+
+	mutex_lock(&ctx->lock);
+	ctx->dimming_on = en;
+	if (ctx->prepared)
+		ams667xx01_set_ctrl_display_locked(ctx, en ? (ctx->hbm_mode ? 0xe8 : 0x28) : 0x20, true);
+	mutex_unlock(&ctx->lock);
+	return count;
+}
+static DEVICE_ATTR_RW(dimming);
+
+static ssize_t hbm_mode_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	struct backlight_device *bl = to_backlight_device(dev);
+	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct ams667xx01 *ctx = mipi_dsi_get_drvdata(dsi);
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(ctx->hbm_mode) ? 1 : 0);
+}
+
+static ssize_t hbm_mode_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct backlight_device *bl = to_backlight_device(dev);
+	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct ams667xx01 *ctx = mipi_dsi_get_drvdata(dsi);
+	bool en;
+	int ret;
+
+	ret = kstrtobool(buf, &en);
+	if (ret)
+		return ret;
+
+	mutex_lock(&ctx->lock);
+	ctx->hbm_mode = en;
+	if (ctx->prepared) {
+		ams667xx01_set_ctrl_display_locked(ctx, en ? 0xe8 : 0x28, false);
+		ctx->dimming_on = true;
+		ams667xx01_set_brightness_locked(ctx, en ? ALIOTH_MAX_BRIGHTNESS :
+						      backlight_get_brightness(bl));
+	}
+	mutex_unlock(&ctx->lock);
+	return count;
+}
+static DEVICE_ATTR_RW(hbm_mode);
+
+static struct attribute *ams667xx01_bl_attrs[] = {
+	&dev_attr_dc_enable.attr,
+	&dev_attr_dc_threshold.attr,
+	&dev_attr_dimming.attr,
+	&dev_attr_hbm_mode.attr,
+	NULL,
+};
+
+static const struct attribute_group ams667xx01_bl_attr_group = {
+	.attrs = ams667xx01_bl_attrs,
+};
+
 static struct backlight_device *
 ams667xx01_create_backlight(struct mipi_dsi_device *dsi)
 {
 	struct device *dev = &dsi->dev;
+	struct backlight_device *bl;
 	const struct backlight_properties props = {
 		.type = BACKLIGHT_RAW,
 		.brightness = 1023,
-		.max_brightness = 2047,
+		.max_brightness = ALIOTH_MAX_BRIGHTNESS,
 	};
 
 	/* Native QCOM SDM HWC / Android Lights HAL backlight device name */
-	return devm_backlight_device_register(dev, "panel0-backlight", dev, dsi,
-						  &ams667xx01_bl_ops, &props);
+	bl = devm_backlight_device_register(dev, "panel0-backlight", dev, dsi,
+					    &ams667xx01_bl_ops, &props);
+	if (!IS_ERR(bl)) {
+		if (devm_device_add_group(&bl->dev, &ams667xx01_bl_attr_group))
+			dev_warn(dev, "AMS667XX01 failed to add dc/dimming/hbm sysfs attrs\n");
+	}
+	return bl;
 }
 
 static int ams667xx01_probe(struct mipi_dsi_device *dsi)

@@ -118,13 +118,29 @@ fi
 # so Lights HAL and QCOM SDM Composer can write brightness under SELinux Enforcing
 if [ -d /sys/class/backlight/panel0-backlight ]; then
     BL_DIR=$(readlink -f /sys/class/backlight/panel0-backlight 2>/dev/null || echo /sys/class/backlight/panel0-backlight)
-    for bf in brightness max_brightness bl_power; do
+    for bf in brightness max_brightness bl_power dc_enable dimming hbm_mode; do
         [ -e "$BL_DIR/$bf" ] || continue
         chown system:system "$BL_DIR/$bf" 2>/dev/null || true
         chmod 0664 "$BL_DIR/$bf" 2>/dev/null || true
         chcon u:object_r:vendor_sysfs_graphics:s0 "$BL_DIR/$bf" 2>/dev/null || true
     done
     echo "backlight labeled: $(ls -lZ "$BL_DIR/brightness" 2>/dev/null)" >> "$LOG"
+fi
+
+# Relabel AW8697 vibrator sysfs (/sys/class/leds/vibrator + I2C device) & /dev/aw8697_haptic
+for vdir in /sys/class/leds/vibrator /sys/bus/i2c/devices/*-005a; do
+    [ -d "$vdir" ] || continue
+    VREAL=$(readlink -f "$vdir" 2>/dev/null || echo "$vdir")
+    for vf in activate duration gain vmax state index ram_vbat_comp activate_mode effect_id auto_boost seq loop rtp f0 brightness; do
+        [ -e "$VREAL/$vf" ] || continue
+        chown system:system "$VREAL/$vf" 2>/dev/null || true
+        chmod 0664 "$VREAL/$vf" 2>/dev/null || true
+        chcon u:object_r:sysfs_leds:s0 "$VREAL/$vf" 2>/dev/null || true
+    done
+done
+if [ -c /dev/aw8697_haptic ]; then
+    chown system:system /dev/aw8697_haptic 2>/dev/null || true
+    chmod 0666 /dev/aw8697_haptic 2>/dev/null || true
 fi
 
 # 3. Fingerprint device nodes (Goodix + FPC1020/1540)
@@ -244,6 +260,10 @@ stage_fw_link "$FW_STAGE/aw8697_haptic.bin" \
     /vendor/firmware/aw8697_haptic.bin \
     /vendor/firmware_mnt/image/aw8697_haptic.bin || true
 
+stage_fw_link "$FW_STAGE/aw8697_haptic_a.bin" \
+    /vendor/firmware/aw8697_haptic_a.bin \
+    /vendor/firmware_mnt/image/aw8697_haptic_a.bin || true
+
 if [ -w /sys/module/firmware_class/parameters/path ]; then
     # firmware_class.path accepts a single directory; kernel fw_path[] already searches /vendor/firmware_mnt/image & /vendor/firmware
     echo "$FW_STAGE" > /sys/module/firmware_class/parameters/path 2>>"$LOG" || true
@@ -257,46 +277,54 @@ if [ -n "$_qrtr_svc" ] && [ "$_qrtr_svc" != "stopped" ]; then
     setprop ctl.stop vendor.qrtr-ns 2>/dev/null || true
     echo "Stopped legacy vendor.qrtr-ns (was $_qrtr_svc; in-kernel qrtr_ns active)" >> "$LOG"
 fi
-if [ ! -d /sys/bus/pci/drivers/mhi-pci-generic ] && [ -r "$FW_STAGE/qcom/sdx55m/sbl1.mbn" ]; then
-    SCRIPT_DIR="${0%/*}"
-    for mhi_ko in "$SCRIPT_DIR/mhi_pci_generic.ko" /data/adb/modules/alioth_ack618/mhi_pci_generic.ko; do
-        if [ -r "$mhi_ko" ]; then
-            if insmod "$mhi_ko" 2>>"$LOG"; then
-                echo "Loaded embedded $mhi_ko for SDX55M 5G modem" >> "$LOG"
-            else
-                echo "WARN: insmod $mhi_ko failed (rc=$?)" >> "$LOG"
-            fi
-            break
-        fi
-    done
-fi
-
-# 5c. Stage CAMERA_ICP.elf firmware and load embedded CamX camera.ko (Spectra 480 + flash trigger)
+# 5c. Stage CAMERA_ICP.elf firmware before asynchronous module loading
 for icp_fw in /vendor/firmware/CAMERA_ICP.elf /vendor/firmware_mnt/image/CAMERA_ICP.elf /vendor/firmware/CAMERA_ICP_170.elf; do
     if [ -r "$icp_fw" ]; then
         ln -sf "$icp_fw" "$FW_STAGE/CAMERA_ICP.elf" 2>/dev/null || true
         break
     fi
 done
-if [ ! -d /sys/module/camera ]; then
-    SCRIPT_DIR="${0%/*}"
-    for cam_ko in "$SCRIPT_DIR/camera.ko" /data/adb/modules/alioth_ack618/camera.ko; do
-        if [ -r "$cam_ko" ]; then
-            if insmod "$cam_ko" 2>>"$LOG"; then
-                echo "Loaded embedded $cam_ko (Spectra 480 CamX)" >> "$LOG"
-            else
-                echo "WARN: insmod $cam_ko failed (rc=$?)" >> "$LOG"
+
+# Load mhi_pci_generic.ko, camera.ko, and rebind qcom-venus asynchronously so
+# post-fs-data.sh never blocks Android init or BakaSU ksud post-fs-data.
+SCRIPT_DIR="${0%/*}"
+(
+    if [ ! -d /sys/bus/pci/drivers/mhi-pci-generic ] && [ -r "$FW_STAGE/qcom/sdx55m/sbl1.mbn" ]; then
+        for mhi_ko in "$SCRIPT_DIR/mhi_pci_generic.ko" /data/adb/alioth_ack618_rt/mhi_pci_generic.ko /data/adb/modules/alioth_ack618/mhi_pci_generic.ko; do
+            if [ -r "$mhi_ko" ]; then
+                if insmod "$mhi_ko" 2>>"$LOG"; then
+                    echo "Loaded embedded $mhi_ko for SDX55M 5G modem" >> "$LOG"
+                else
+                    echo "WARN: insmod $mhi_ko failed (rc=$?)" >> "$LOG"
+                fi
+                break
             fi
-            break
-        fi
+        done
+    fi
+
+    if [ ! -d /sys/module/camera ]; then
+        for cam_ko in "$SCRIPT_DIR/camera.ko" /data/adb/alioth_ack618_rt/camera.ko /data/adb/modules/alioth_ack618/camera.ko; do
+            if [ -r "$cam_ko" ]; then
+                if insmod "$cam_ko" 2>>"$LOG"; then
+                    echo "Loaded embedded $cam_ko (Spectra 480 CamX)" >> "$LOG"
+                else
+                    echo "WARN: insmod $cam_ko failed (rc=$?)" >> "$LOG"
+                fi
+                break
+            fi
+        done
+    fi
+    for vdev in /dev/video* /dev/media* /dev/v4l-subdev*; do
+        [ -c "$vdev" ] || continue
+        chown system:camera "$vdev" 2>/dev/null || true
+        chmod 0660 "$vdev" 2>/dev/null || true
+        chcon u:object_r:video_device:s0 "$vdev" 2>/dev/null || true
     done
-fi
-for vdev in /dev/video* /dev/media* /dev/v4l-subdev*; do
-    [ -c "$vdev" ] || continue
-    chown system:camera "$vdev" 2>/dev/null || true
-    chmod 0660 "$vdev" 2>/dev/null || true
-    chcon u:object_r:video_device:s0 "$vdev" 2>/dev/null || true
-done
+
+    if [ -r "$FW_STAGE/qcom/vpu-1.0/venus.mbn" ] && [ -d /sys/bus/platform/devices/aa00000.video-codec ] && [ ! -d /sys/bus/platform/drivers/qcom-venus/aa00000.video-codec ]; then
+        echo aa00000.video-codec > /sys/bus/platform/drivers/qcom-venus/bind 2>>"$LOG" && echo "Rebound qcom-venus (aa00000.video-codec)" >> "$LOG" || true
+    fi
+) &
 
 # Ensure esoc/subsys sysfs nodes are world-readable for modem/wifi/GNSS daemons
 for sdir in /sys/bus/esoc/devices/esoc* /sys/bus/msm_subsys/devices/subsys*; do
@@ -359,9 +387,5 @@ if [ -c /dev/wwan0firehose0 ] && [ ! -e /dev/mhi_0306_02.01.00_pipe_2 ]; then
     ln -sf /dev/wwan0firehose0 /dev/mhi_0306_02.01.00_pipe_2 2>/dev/null || true
 fi
 
-# Rebind qcom-venus once venus.mbn is staged (initial probe at ~0.7s precedes /vendor/firmware_mnt)
-if [ -r "$FW_STAGE/qcom/vpu-1.0/venus.mbn" ] && [ -d /sys/bus/platform/devices/aa00000.video-codec ] &&    [ ! -d /sys/bus/platform/drivers/qcom-venus/aa00000.video-codec ]; then
-    echo aa00000.video-codec > /sys/bus/platform/drivers/qcom-venus/bind 2>>"$LOG" &&         echo "Rebound qcom-venus (aa00000.video-codec)" >> "$LOG" || true
-fi
 
 echo "=== alioth_ack618 runtime post-fs-data done ===" >> "$LOG"

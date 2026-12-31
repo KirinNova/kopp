@@ -124,7 +124,7 @@ fi
         [ -w /sys/module/firmware_class/parameters/path ] && \
             echo /dev/alioth_fw > /sys/module/firmware_class/parameters/path 2>/dev/null || true
         SCRIPT_DIR="${0%/*}"
-        for mhi_ko in "$SCRIPT_DIR/mhi_pci_generic.ko" /data/adb/modules/alioth_ack618/mhi_pci_generic.ko; do
+        for mhi_ko in "$SCRIPT_DIR/mhi_pci_generic.ko" /data/adb/alioth_ack618_rt/mhi_pci_generic.ko /data/adb/modules/alioth_ack618/mhi_pci_generic.ko; do
             if [ -r "$mhi_ko" ]; then
                 insmod "$mhi_ko" 2>>"$LOG" && echo "service.sh loaded $mhi_ko" >> "$LOG"
                 break
@@ -148,7 +148,7 @@ fi
     # Fallback insmod for out-of-tree Spectra 480 CamX (camera.ko) and restart camera HAL if loaded late
     if [ ! -d /sys/module/camera ]; then
         SCRIPT_DIR="${0%/*}"
-        for cam_ko in "$SCRIPT_DIR/camera.ko" /alioth_payload/camera.ko /data/adb/modules/alioth_ack618/camera.ko; do
+        for cam_ko in "$SCRIPT_DIR/camera.ko" /data/adb/alioth_ack618_rt/camera.ko /alioth_payload/camera.ko /data/adb/modules/alioth_ack618/camera.ko; do
             if [ -r "$cam_ko" ]; then
                 if insmod "$cam_ko" 2>>"$LOG"; then
                     echo "service.sh loaded $cam_ko" >> "$LOG"
@@ -298,12 +298,27 @@ fi
 # after sys.boot_completed (init/ueventd restorecon can revert early post-fs-data labels)
 if [ -d /sys/class/backlight/panel0-backlight ]; then
     BL_DIR=$(readlink -f /sys/class/backlight/panel0-backlight 2>/dev/null || echo /sys/class/backlight/panel0-backlight)
-    for bf in brightness max_brightness bl_power; do
+    for bf in brightness max_brightness bl_power dc_enable dimming hbm_mode; do
         [ -e "$BL_DIR/$bf" ] || continue
         chown system:system "$BL_DIR/$bf" 2>/dev/null || true
         chmod 0664 "$BL_DIR/$bf" 2>/dev/null || true
         chcon u:object_r:vendor_sysfs_graphics:s0 "$BL_DIR/$bf" 2>/dev/null || true
     done
+fi
+
+for vdir in /sys/class/leds/vibrator /sys/bus/i2c/devices/*-005a; do
+    [ -d "$vdir" ] || continue
+    VREAL=$(readlink -f "$vdir" 2>/dev/null || echo "$vdir")
+    for vf in activate duration gain vmax state index ram_vbat_comp activate_mode effect_id auto_boost seq loop rtp f0 brightness; do
+        [ -e "$VREAL/$vf" ] || continue
+        chown system:system "$VREAL/$vf" 2>/dev/null || true
+        chmod 0664 "$VREAL/$vf" 2>/dev/null || true
+        chcon u:object_r:sysfs_leds:s0 "$VREAL/$vf" 2>/dev/null || true
+    done
+done
+if [ -c /dev/aw8697_haptic ]; then
+    chown system:system /dev/aw8697_haptic 2>/dev/null || true
+    chmod 0666 /dev/aw8697_haptic 2>/dev/null || true
 fi
 for led in /sys/class/leds/*flash* /sys/class/leds/*torch*; do
     [ -d "$led" ] || continue

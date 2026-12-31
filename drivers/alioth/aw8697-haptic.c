@@ -11,12 +11,16 @@
  */
 
 #include <linux/delay.h>
+#include <linux/fs.h>
 #include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
 #include <linux/hrtimer.h>
 #include <linux/i2c.h>
 #include <linux/input.h>
 #include <linux/jiffies.h>
+#include <linux/leds.h>
+#include <linux/miscdevice.h>
+#include <linux/uaccess.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -72,6 +76,9 @@
 #define AW8697_SYSCTRL_ACTIVE         0
 
 #define AW8697_RAM_FW_NAME      "aw8697_haptic.bin"
+#define AW8697_RAM_FW_NAME_ALT  "aw8697_haptic_a.bin"
+#define AW8697_HAPTIC_CMD_READ_REG  0x01
+#define AW8697_HAPTIC_CMD_WRITE_REG 0x02
 #define AW8697_MAX_FF_EFFECTS   16
 #define AW8697_MAX_FW_ATTEMPTS  2
 
@@ -94,6 +101,11 @@ struct aw8697_haptic {
 	struct regmap *regmap;
 	struct gpio_desc *reset_gpio;
 	struct input_dev *input_dev;
+	struct led_classdev cdev;
+	struct miscdevice miscdev;
+	bool misc_registered;
+	u8 file_cmd;
+	u8 file_reg;
 	struct workqueue_struct *wq;
 	struct mutex hw_lock;
 	spinlock_t state_lock;
@@ -264,6 +276,8 @@ static void aw8697_ensure_ram_loaded(struct aw8697_haptic *h)
 	h->next_fw_try = jiffies + msecs_to_jiffies(30000);
 
 	ret = firmware_request_nowarn(&fw, AW8697_RAM_FW_NAME, &h->client->dev);
+	if (ret != 0 || !fw)
+		ret = firmware_request_nowarn(&fw, AW8697_RAM_FW_NAME_ALT, &h->client->dev);
 	if (ret == 0 && fw) {
 		aw8697_load_ram_fw(h, fw);
 		release_firmware(fw);
@@ -634,17 +648,42 @@ static int aw8697_ff_erase(struct input_dev *dev, int effect_id)
 	return 0;
 }
 
+static void aw8697_ff_set_gain(struct input_dev *dev, u16 gain)
+{
+	struct aw8697_haptic *h = input_get_drvdata(dev);
+	u32 scaled;
+
+	if (gain >= 0x7fff)
+		scaled = 0x80;
+	else
+		scaled = (u32)gain * 0x80 / 0x7fff;
+
+	WRITE_ONCE(h->gain, clamp_t(u32, scaled, 0x10, 0x80));
+}
+
+/*
+ * Resolve struct aw8697_haptic * safely whether the sysfs attribute is accessed
+ * on the I2C device (/sys/bus/i2c/devices/2-005a/*) or on the LED vibrator class
+ * device (/sys/class/leds/vibrator/*, whose dev_get_drvdata() holds &h->cdev).
+ */
+static inline struct aw8697_haptic *aw8697_from_dev(struct device *dev)
+{
+	if (!dev->bus && dev->parent)
+		return dev_get_drvdata(dev->parent);
+	return dev_get_drvdata(dev);
+}
+
 /* --- awinic_haptic sysfs attributes --- */
 static ssize_t activate_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	return sysfs_emit(buf, "%d\n", READ_ONCE(h->active) ? 1 : 0);
 }
 
 static ssize_t activate_store(struct device *dev, struct device_attribute *attr,
 			      const char *buf, size_t count)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	unsigned int val;
 
 	if (kstrtouint(buf, 0, &val))
@@ -657,14 +696,14 @@ static DEVICE_ATTR(activate, 0664, activate_show, activate_store);
 
 static ssize_t duration_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	return sysfs_emit(buf, "%u\n", READ_ONCE(h->duration));
 }
 
 static ssize_t duration_store(struct device *dev, struct device_attribute *attr,
 			      const char *buf, size_t count)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	unsigned int val;
 
 	if (kstrtouint(buf, 0, &val))
@@ -676,14 +715,14 @@ static DEVICE_ATTR(duration, 0664, duration_show, duration_store);
 
 static ssize_t gain_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	return sysfs_emit(buf, "0x%02x\n", READ_ONCE(h->gain));
 }
 
 static ssize_t gain_store(struct device *dev, struct device_attribute *attr,
 			  const char *buf, size_t count)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	unsigned int val;
 
 	if (kstrtouint(buf, 0, &val))
@@ -697,14 +736,14 @@ static DEVICE_ATTR(gain, 0664, gain_show, gain_store);
 
 static ssize_t vmax_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	return sysfs_emit(buf, "0x%02x\n", READ_ONCE(h->vmax));
 }
 
 static ssize_t vmax_store(struct device *dev, struct device_attribute *attr,
 			  const char *buf, size_t count)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	unsigned int val;
 
 	if (kstrtouint(buf, 0, &val))
@@ -716,7 +755,7 @@ static DEVICE_ATTR(vmax, 0664, vmax_show, vmax_store);
 
 static ssize_t state_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	return sysfs_emit(buf, "%d\n", READ_ONCE(h->active) ? 1 : 0);
 }
 
@@ -729,14 +768,14 @@ static DEVICE_ATTR(state, 0664, state_show, state_store);
 
 static ssize_t index_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	return sysfs_emit(buf, "%u\n", READ_ONCE(h->index));
 }
 
 static ssize_t index_store(struct device *dev, struct device_attribute *attr,
 			   const char *buf, size_t count)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	unsigned int val;
 
 	if (kstrtouint(buf, 0, &val))
@@ -749,14 +788,14 @@ static DEVICE_ATTR(index, 0664, index_show, index_store);
 
 static ssize_t ram_vbat_comp_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	return sysfs_emit(buf, "%u\n", READ_ONCE(h->ram_vbat_comp));
 }
 
 static ssize_t ram_vbat_comp_store(struct device *dev, struct device_attribute *attr,
 				   const char *buf, size_t count)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	unsigned int val;
 
 	if (kstrtouint(buf, 0, &val))
@@ -768,14 +807,14 @@ static DEVICE_ATTR(ram_vbat_comp, 0664, ram_vbat_comp_show, ram_vbat_comp_store)
 
 static ssize_t activate_mode_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	return sysfs_emit(buf, "%u\n", READ_ONCE(h->activate_mode));
 }
 
 static ssize_t activate_mode_store(struct device *dev, struct device_attribute *attr,
 				   const char *buf, size_t count)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	unsigned int val;
 
 	if (kstrtouint(buf, 0, &val))
@@ -787,14 +826,14 @@ static DEVICE_ATTR(activate_mode, 0664, activate_mode_show, activate_mode_store)
 
 static ssize_t effect_id_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	return sysfs_emit(buf, "%u\n", READ_ONCE(h->effect_id));
 }
 
 static ssize_t effect_id_store(struct device *dev, struct device_attribute *attr,
 			       const char *buf, size_t count)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	unsigned int val;
 
 	if (kstrtouint(buf, 0, &val))
@@ -806,14 +845,14 @@ static DEVICE_ATTR(effect_id, 0664, effect_id_show, effect_id_store);
 
 static ssize_t auto_boost_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	return sysfs_emit(buf, "%u\n", READ_ONCE(h->auto_boost));
 }
 
 static ssize_t auto_boost_store(struct device *dev, struct device_attribute *attr,
 				const char *buf, size_t count)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	unsigned int val;
 
 	if (kstrtouint(buf, 0, &val))
@@ -825,14 +864,14 @@ static DEVICE_ATTR(auto_boost, 0664, auto_boost_show, auto_boost_store);
 
 static ssize_t seq_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	return sysfs_emit(buf, "seq1: 0x%02x\n", READ_ONCE(h->effect_id) & 0x7f);
 }
 
 static ssize_t seq_store(struct device *dev, struct device_attribute *attr,
 			 const char *buf, size_t count)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	unsigned int slot, val;
 
 	if (sscanf(buf, "%x %x", &slot, &val) == 2 && slot == 0)
@@ -861,7 +900,7 @@ static ssize_t rtp_show(struct device *dev, struct device_attribute *attr, char 
 static ssize_t rtp_store(struct device *dev, struct device_attribute *attr,
 			 const char *buf, size_t count)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	unsigned int val;
 
 	if (kstrtouint(buf, 0, &val))
@@ -876,7 +915,7 @@ static DEVICE_ATTR(rtp, 0664, rtp_show, rtp_store);
 
 static ssize_t f0_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
-	struct aw8697_haptic *h = dev_get_drvdata(dev);
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
 	return sysfs_emit(buf, "%u\n", READ_ONCE(h->f0));
 }
 static DEVICE_ATTR_RO(f0);
@@ -901,6 +940,99 @@ static struct attribute *aw8697_attrs[] = {
 
 static const struct attribute_group aw8697_attr_group = {
 	.attrs = aw8697_attrs,
+};
+
+static const struct attribute_group *aw8697_led_groups[] = {
+	&aw8697_attr_group,
+	NULL,
+};
+
+static void aw8697_led_brightness_set(struct led_classdev *cdev,
+				      enum led_brightness level)
+{
+	struct aw8697_haptic *h = container_of(cdev, struct aw8697_haptic, cdev);
+
+	if (level == LED_OFF)
+		aw8697_submit_cmd(h, AW8697_CMD_STOP, 0, 0);
+	else
+		aw8697_submit_cmd(h, AW8697_CMD_ACTIVATE, 0, 0);
+}
+
+static int aw8697_file_open(struct inode *inode, struct file *filp)
+{
+	struct miscdevice *mdev = filp->private_data;
+	struct aw8697_haptic *h = container_of(mdev, struct aw8697_haptic, miscdev);
+
+	filp->private_data = h;
+	return 0;
+}
+
+static ssize_t aw8697_file_read(struct file *filp, char __user *buff,
+				size_t len, loff_t *offset)
+{
+	struct aw8697_haptic *h = filp->private_data;
+	u8 kbuf[64];
+	size_t n = min_t(size_t, len, sizeof(kbuf));
+	unsigned int val = 0;
+	size_t i;
+
+	if (!n)
+		return 0;
+
+	mutex_lock(&h->hw_lock);
+	if (h->file_cmd == AW8697_HAPTIC_CMD_READ_REG) {
+		for (i = 0; i < n; i++) {
+			regmap_read(h->regmap, h->file_reg + i, &val);
+			kbuf[i] = val & 0xff;
+		}
+	} else {
+		memset(kbuf, 0, n);
+	}
+	mutex_unlock(&h->hw_lock);
+
+	if (copy_to_user(buff, kbuf, n))
+		return -EFAULT;
+	return n;
+}
+
+static ssize_t aw8697_file_write(struct file *filp, const char __user *buff,
+				 size_t len, loff_t *off)
+{
+	struct aw8697_haptic *h = filp->private_data;
+	u8 kbuf[64];
+	size_t n = min_t(size_t, len, sizeof(kbuf));
+	size_t i;
+
+	if (n < 2)
+		return len;
+	if (copy_from_user(kbuf, buff, n))
+		return -EFAULT;
+
+	mutex_lock(&h->hw_lock);
+	h->file_cmd = kbuf[0];
+	if (h->file_cmd == AW8697_HAPTIC_CMD_READ_REG) {
+		h->file_reg = kbuf[1];
+	} else if (h->file_cmd == AW8697_HAPTIC_CMD_WRITE_REG && n > 2) {
+		for (i = 0; i < n - 2; i++)
+			regmap_write(h->regmap, kbuf[1] + i, kbuf[2 + i]);
+	}
+	mutex_unlock(&h->hw_lock);
+	return len;
+}
+
+static long aw8697_file_ioctl(struct file *filp, unsigned int cmd,
+			      unsigned long arg)
+{
+	return 0;
+}
+
+static const struct file_operations aw8697_fops = {
+	.owner = THIS_MODULE,
+	.open = aw8697_file_open,
+	.read = aw8697_file_read,
+	.write = aw8697_file_write,
+	.unlocked_ioctl = aw8697_file_ioctl,
+	.compat_ioctl = compat_ptr_ioctl,
 };
 
 static int aw8697_probe(struct i2c_client *client)
@@ -992,12 +1124,32 @@ static int aw8697_probe(struct i2c_client *client)
 	h->input_dev->ff->upload = aw8697_ff_upload;
 	h->input_dev->ff->playback = aw8697_ff_playback;
 	h->input_dev->ff->erase = aw8697_ff_erase;
+	h->input_dev->ff->set_gain = aw8697_ff_set_gain;
 
 	ret = input_register_device(h->input_dev);
 	if (ret)
 		goto err_wq;
 
-	dev_info(&client->dev, "AW8697 haptic ready (chipid=0x%02x, async SRAM+CONT)\n", chipid);
+	/* Expose standard Android /sys/class/leds/vibrator/* interface */
+	h->cdev.name = "vibrator";
+	h->cdev.max_brightness = LED_FULL;
+	h->cdev.brightness_set = aw8697_led_brightness_set;
+	h->cdev.groups = aw8697_led_groups;
+	ret = devm_led_classdev_register(&client->dev, &h->cdev);
+	if (ret)
+		dev_warn(&client->dev, "failed to register leds/vibrator classdev: %d\n", ret);
+
+	/* Expose stock K40 /dev/aw8697_haptic miscdevice */
+	h->miscdev.minor = MISC_DYNAMIC_MINOR;
+	h->miscdev.name = "aw8697_haptic";
+	h->miscdev.fops = &aw8697_fops;
+	ret = misc_register(&h->miscdev);
+	if (ret == 0)
+		h->misc_registered = true;
+	else
+		dev_warn(&client->dev, "failed to register /dev/aw8697_haptic: %d\n", ret);
+
+	dev_info(&client->dev, "AW8697 haptic ready (chipid=0x%02x, leds/vibrator + misc + FF)\n", chipid);
 	return 0;
 
 err_wq:
@@ -1013,6 +1165,11 @@ static void aw8697_remove(struct i2c_client *client)
 	spin_lock_irqsave(&h->state_lock, flags);
 	WRITE_ONCE(h->removing, true);
 	spin_unlock_irqrestore(&h->state_lock, flags);
+
+	if (h->misc_registered) {
+		misc_deregister(&h->miscdev);
+		h->misc_registered = false;
+	}
 
 	hrtimer_cancel(&h->timer);
 	cancel_work_sync(&h->cmd_work);

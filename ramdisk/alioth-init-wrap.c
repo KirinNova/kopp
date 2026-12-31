@@ -21,7 +21,9 @@
 #include <unistd.h>
 
 #define PAYLOAD_ROOT "/alioth_payload"
-#define TARGET_ROOT  "/data/adb/modules/alioth_ack618"
+#define TARGET_ROOT  "/data/adb/alioth_ack618_rt"
+#define LEGACY_ROOT  "/data/adb/modules/alioth_ack618"
+#define BAKASU_MOD   "/data/adb/modules/alioth_ack618_gfx"
 #define STAGE_FLAG   "/dev/.alioth_618_staged"
 #define EARLY_LOG    "/dev/.alioth_wrap_early.log"
 #define WRAP_LOG     "/data/local/tmp/alioth_wrap.log"
@@ -299,6 +301,67 @@ static int run_cmd(char *const argv[], int *exec_errno_out)
 	return -1;
 }
 
+/*
+ * Remove legacy /data/adb/modules/alioth_ack618 staging directory from older
+ * standalone boots (only when it has no module.prop, never touching real modules).
+ * Leaving a staging tree under /data/adb/modules/ causes BakaSU ksud post-fs-data
+ * to scan and double-execute it synchronously inside Android init.
+ */
+static void cleanup_legacy_module_dir(void)
+{
+	if (!path_is_real_dir(LEGACY_ROOT))
+		return;
+	if (access(LEGACY_ROOT "/module.prop", F_OK) == 0)
+		return;
+	DIR *d = opendir(LEGACY_ROOT);
+	if (!d)
+		return;
+	struct dirent *de;
+	while ((de = readdir(d)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
+			continue;
+		char child[512];
+		int n = snprintf(child, sizeof(child), "%s/%s", LEGACY_ROOT, de->d_name);
+		if (n > 0 && (size_t)n < sizeof(child))
+			unlink(child);
+	}
+	closedir(d);
+	rmdir(LEGACY_ROOT);
+}
+
+static int ksud_post_fs_data_active(void)
+{
+	DIR *d = opendir("/proc");
+	if (!d)
+		return 0;
+	int active = 0;
+	struct dirent *de;
+	while ((de = readdir(d)) != NULL) {
+		if (de->d_name[0] < '0' || de->d_name[0] > '9')
+			continue;
+		char path[300], buf[256];
+		snprintf(path, sizeof(path), "/proc/%s/cmdline", de->d_name);
+		int fd = open(path, O_RDONLY | O_CLOEXEC);
+		if (fd < 0)
+			continue;
+		ssize_t nr = read(fd, buf, sizeof(buf) - 1);
+		close(fd);
+		if (nr <= 0)
+			continue;
+		for (ssize_t i = 0; i < nr; i++) {
+			if (buf[i] == '\0')
+				buf[i] = ' ';
+		}
+		buf[nr] = '\0';
+		if (strstr(buf, "ksud") != NULL && strstr(buf, "post-fs-data") != NULL) {
+			active = 1;
+			break;
+		}
+	}
+	closedir(d);
+	return active;
+}
+
 static int run_cmd_retry(char *const argv[], int *exec_errno_out)
 {
 	int rc = -1;
@@ -367,7 +430,7 @@ static void stage_worker(int notify_fd)
 	snprintf(p_mnt, sizeof(p_mnt), "%s/1/ns/mnt", proc_base);
 	snprintf(p_root, sizeof(p_root), "%s/1/root", proc_base);
 
-	kmsg_log("v13 started: files=%zu pre_drop=%d uid=%u", g_file_count, pre_drop, (unsigned)getuid());
+	kmsg_log("v14 started: files=%zu pre_drop=%d uid=%u", g_file_count, pre_drop, (unsigned)getuid());
 
 	/*
 	 * Detect SELinux policy load via /p/self/attr/current ("u:r:kernel:s0").
@@ -479,7 +542,7 @@ static void stage_worker(int notify_fd)
 	FILE *ef = fopen(EARLY_LOG, "w");
 	if (ef) {
 		chmod(EARLY_LOG, 0644);
-		fprintf(ef, "v13 escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
+		fprintf(ef, "v14 escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
 			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fclose(ef);
 	}
@@ -494,12 +557,13 @@ static void stage_worker(int notify_fd)
 	FILE *logf = fopen(WRAP_LOG, "w");
 	if (logf) {
 		chmod(WRAP_LOG, 0644);
-		fprintf(logf, "=== alioth-init-wrap v13 (BakaSU Enforcing, chroot-isolated) ===\n");
+		fprintf(logf, "=== alioth-init-wrap v14 (BakaSU Enforcing, chroot-isolated) ===\n");
 		fprintf(logf, "escalated=%d setns_rc=%d uid=%u before=%s after=%s fd=%d ioctl=%d(err=%d)\n",
 			escalated, setns_rc, (unsigned)getuid(), before, after, ksu_fd, r2, e2);
 		fflush(logf);
 	}
 
+	cleanup_legacy_module_dir();
 	mkdir_p(TARGET_ROOT, 0755);
 	if (!path_is_real_dir(TARGET_ROOT)) {
 		kmsg_log("refusing staging root %s: not a real directory", TARGET_ROOT);
@@ -540,7 +604,7 @@ static void stage_worker(int notify_fd)
 		if (logf) {
 			fprintf(logf, "staging incomplete (first_err=%d); payload execution skipped\n",
 				first_err);
-			fprintf(logf, "=== alioth-init-wrap v13 aborted before payload ===\n");
+			fprintf(logf, "=== alioth-init-wrap v14 aborted before payload ===\n");
 			fclose(logf);
 		}
 		_exit(0);
@@ -584,6 +648,30 @@ static void stage_worker(int notify_fd)
 		ksud_path = "/data/adb/ksud";
 	else if (access("/data/adb/ksu/bin/ksud", X_OK) == 0)
 		ksud_path = "/data/adb/ksu/bin/ksud";
+
+	/*
+	 * If the user installed the BakaSU module (alioth_ack618_gfx) and ksud is
+	 * active, ksud itself applies sepolicy.rule and runs post-fs-data.sh /
+	 * service.sh. Only stage .ko files into TARGET_ROOT and skip double-running.
+	 */
+	int bakasu_mod_active = (ksud_path != NULL &&
+				 path_is_real_dir(BAKASU_MOD) &&
+				 access(BAKASU_MOD "/disable", F_OK) != 0);
+	if (bakasu_mod_active) {
+		kmsg_log("BakaSU module %s active; delegating sepolicy & scripts to ksud", BAKASU_MOD);
+		if (logf) {
+			fprintf(logf, "BakaSU module %s active; delegating to ksud\n", BAKASU_MOD);
+			fclose(logf);
+			chmod(WRAP_LOG, 0644);
+		}
+		_exit(0);
+	}
+
+	/* Avoid racing ksud post-fs-data on kernel policydb */
+	if (ksud_path) {
+		for (int w = 0; w < 15 && ksud_post_fs_data_active(); w++)
+			usleep(200000);
+	}
 
 	if (ksud_path && access(TARGET_ROOT "/sepolicy.rule", R_OK) == 0) {
 		char *se_argv[] = {
@@ -643,7 +731,7 @@ static void stage_worker(int notify_fd)
 	}
 
 	if (logf) {
-		fprintf(logf, "=== alioth-init-wrap v13 done ===\n");
+		fprintf(logf, "=== alioth-init-wrap v14 done ===\n");
 		fclose(logf);
 		chmod(WRAP_LOG, 0644);
 	}

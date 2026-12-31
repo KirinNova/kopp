@@ -159,3 +159,13 @@ allow system_server default_android_service service_manager { find }
 # 14. TcmReceiver vendor_dpmtcm_socket (silence 1Hz AVC spam in Enforcing mode)
 allow platform_app vendor_dpmtcm_socket sock_file { write }
 allow joyose_app vendor_dpmtcm_socket sock_file { write }
+
+# AW8697 X-axis LRA haptic / vibrator HAL access under SELinux Enforcing
+allow hal_vibrator_default sysfs_leds dir { read open search getattr }
+allow hal_vibrator_default sysfs_leds file { read write open getattr }
+allow hal_vibrator_default sysfs_leds lnk_file { read getattr }
+allow hal_vibrator_default sysfs dir { read open search getattr }
+allow hal_vibrator_default sysfs file { read write open getattr }
+allow hal_vibrator_default input_device dir { read open search getattr }
+allow hal_vibrator_default input_device chr_file { read write open getattr ioctl }
+allow hal_vibrator_default device chr_file { read write open getattr ioctl }
