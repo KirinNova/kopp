@@ -258,6 +258,9 @@ fi
                 chown radio:radio "$_wdev" 2>/dev/null || true
                 chmod 0660 "$_wdev" 2>/dev/null || true
             done
+            for _pdev in /sys/bus/pci/devices/0002:00:00.0 /sys/bus/pci/devices/0002:01:00.0; do
+                [ -w "$_pdev/power/control" ] && echo on > "$_pdev/power/control" 2>/dev/null || true
+            done
             [ -c /dev/wwan0fastboot0 ] && ln -sf /dev/wwan0fastboot0 /dev/mhi_0306_02.01.00_pipe_10 2>/dev/null || true
             [ -c /dev/wwan0qcdm0 ] && ln -sf /dev/wwan0qcdm0 /dev/mhi_0306_02.01.00_pipe_4 2>/dev/null || true
             [ -c /dev/wwan0qmi0 ] && ln -sf /dev/wwan0qmi0 /dev/mhi_0306_02.01.00_pipe_14 2>/dev/null || true

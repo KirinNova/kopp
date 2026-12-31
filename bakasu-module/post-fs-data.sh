@@ -137,6 +137,7 @@ for vdir in /sys/class/leds/vibrator /sys/bus/i2c/devices/*-005a; do
         chmod 0664 "$VREAL/$vf" 2>/dev/null || true
         chcon u:object_r:sysfs_leds:s0 "$VREAL/$vf" 2>/dev/null || true
     done
+    [ -e "$VREAL/custom_wave" ] && chmod 0666 "$VREAL/custom_wave" 2>/dev/null || true
 done
 if [ -c /dev/aw8697_haptic ]; then
     chown system:system /dev/aw8697_haptic 2>/dev/null || true
@@ -150,8 +151,13 @@ if [ -c /dev/goodix_fp ]; then
     echo "goodix_fp ready: $(ls -lZ /dev/goodix_fp 2>/dev/null)" >> "$LOG"
 fi
 
-if [ -d /sys/devices/platform/soc/soc:fpc1020 ]; then
+FPC_DIR=""
+if [ -d /sys/devices/platform/soc/soc:fingerprint_fpc ]; then
+    FPC_DIR=/sys/devices/platform/soc/soc:fingerprint_fpc
+elif [ -d /sys/devices/platform/soc/soc:fpc1020 ]; then
     FPC_DIR=/sys/devices/platform/soc/soc:fpc1020
+fi
+if [ -n "$FPC_DIR" ]; then
     for f in irq_enable wakeup_enable hw_reset regulator_enable compatible_all device_prepare fingerdown_wait clk_enable; do
         [ -e "$FPC_DIR/$f" ] || continue
         chown system:system "$FPC_DIR/$f" 2>/dev/null || true
@@ -320,6 +326,14 @@ SCRIPT_DIR="${0%/*}"
         chmod 0660 "$vdev" 2>/dev/null || true
         chcon u:object_r:video_device:s0 "$vdev" 2>/dev/null || true
     done
+    if [ -d /sys/module/camera ]; then
+        for _csvc in vendor.camera-provider-2-4 vendor.camera-provider-2-7 vendor.camera-provider cameraserver; do
+            if [ -n "$(getprop "init.svc.$_csvc" 2>/dev/null)" ]; then
+                setprop ctl.restart "$_csvc" 2>/dev/null || true
+                echo "restarted $_csvc after camera.ko load" >> "$LOG"
+            fi
+        done
+    fi
 
     if [ -r "$FW_STAGE/qcom/vpu-1.0/venus.mbn" ] && [ -d /sys/bus/platform/devices/aa00000.video-codec ] && [ ! -d /sys/bus/platform/drivers/qcom-venus/aa00000.video-codec ]; then
         echo aa00000.video-codec > /sys/bus/platform/drivers/qcom-venus/bind 2>>"$LOG" && echo "Rebound qcom-venus (aa00000.video-codec)" >> "$LOG" || true

@@ -473,6 +473,7 @@
 		gpios = <&tlmm 101 0>, <&tlmm 102 0>, <&tlmm 103 0>, <&tlmm 104 0>;
 		gpio-req-tbl-num = <0x00 0x01 0x02 0x03>;
 		gpio-req-tbl-flags = <0x01 0x01 0x01 0x01>;
+		gpio-req-tbl-label = "CCI_I2C_DATA0", "CCI_I2C_CLK0", "CCI_I2C_DATA1", "CCI_I2C_CLK1";
 
 		qcom,cam-res-mgr {
 			compatible = "qcom,cam-res-mgr";
@@ -714,6 +715,7 @@
 		gpios = <&tlmm 105 0>, <&tlmm 106 0>, <&tlmm 107 0>, <&tlmm 108 0>;
 		gpio-req-tbl-num = <0x00 0x01 0x02 0x03>;
 		gpio-req-tbl-flags = <0x01 0x01 0x01 0x01>;
+		gpio-req-tbl-label = "CCI_I2C_DATA2", "CCI_I2C_CLK2", "CCI_I2C_DATA3", "CCI_I2C_CLK3";
 
 		/* K40 Rear Ultra-Wide EEPROM (cell-index 2) */
 		eeprom_ultra_wide: qcom,eeprom-2 {

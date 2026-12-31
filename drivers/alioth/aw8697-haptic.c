@@ -112,6 +112,15 @@
 #define AW8697_HAPTIC_CMD_WRITE_REG 0x02
 #define AW8697_MAX_FF_EFFECTS   16
 #define AW8697_MAX_FW_ATTEMPTS  2
+#define AW8697_CUSTOM_DATA_LEN  3
+#define AW8697_EFFECT_BOUNDARY  20
+#define AW8697_EFFECT_MAX       200
+
+/* Calibrated stock K40 (alioth) X-axis LRA prebaked durations (ms) for effect_id 0..19 */
+static const u16 aw8697_prebaked_ms[AW8697_EFFECT_BOUNDARY] = {
+	16, 20, 12, 16, 24, 30, 18, 22, 26, 32,
+	14, 18, 20, 25, 30, 35, 16, 20, 28, 40,
+};
 
 enum aw8697_cmd_type {
 	AW8697_CMD_NONE = 0,
@@ -119,11 +128,16 @@ enum aw8697_cmd_type {
 	AW8697_CMD_ACTIVATE,
 	AW8697_CMD_RTP,
 	AW8697_CMD_FF_PLAY,
+	AW8697_CMD_FF_PREBAKED,
+	AW8697_CMD_FF_LOOP,
 };
 
 struct aw8697_ff_slot {
 	u32 duration_ms;
 	u32 gain;
+	u32 effect_id;
+	u16 type;
+	bool is_prebaked;
 	bool valid;
 };
 
@@ -431,6 +445,90 @@ err_io:
 	dev_err_ratelimited(&h->client->dev, "aw8697 play_ram I2C error: %d\n", ret);
 }
 
+static void aw8697_hw_play_ram_loop(struct aw8697_haptic *h, u32 duration_ms)
+{
+	u32 bst_vol, gain, vmax;
+	unsigned int sysint = 0;
+	int ret;
+
+	if (duration_ms == 0) {
+		aw8697_hw_stop(h);
+		return;
+	}
+	if (duration_ms > 5000)
+		duration_ms = 5000;
+
+	aw8697_ensure_ram_loaded(h);
+	if (!h->ram_loaded)
+		return;
+
+	vmax = READ_ONCE(h->vmax);
+	if (vmax <= 0x1f && vmax >= 0x04)
+		bst_vol = clamp_t(u32, vmax, 0x10, 0x14);
+	else if (vmax > 0x1f)
+		bst_vol = clamp_t(u32, vmax >> 2, 0x10, 0x14);
+	else
+		bst_vol = 0x11;
+
+	gain = clamp_t(u32, READ_ONCE(h->gain), 0x18, 0x80);
+
+	ret = aw8697_hw_stop(h);
+	if (ret)
+		return;
+	ret = regmap_read(h->regmap, AW8697_REG_SYSINT, &sysint);
+	if (ret)
+		goto err_io;
+	usleep_range(1000, 1500);
+
+	ret = regmap_update_bits(h->regmap, AW8697_REG_SYSCTRL,
+				 AW8697_SYSCTRL_RAMINIT_MASK |
+				 AW8697_SYSCTRL_PLAY_MODE_MASK |
+				 AW8697_SYSCTRL_BST_MODE_MASK |
+				 AW8697_SYSCTRL_WORK_MODE_MASK,
+				 AW8697_SYSCTRL_PLAY_MODE_RAM |
+				 AW8697_SYSCTRL_BST_MODE_BOOST |
+				 AW8697_SYSCTRL_ACTIVE);
+	if (ret)
+		goto err_io;
+
+	ret = regmap_update_bits(h->regmap, AW8697_REG_BSTDBG4,
+				 AW8697_BSTDBG4_BSTVOL_MASK, (bst_vol & 0x1f) << 1);
+	if (ret)
+		goto err_io;
+	ret = regmap_update_bits(h->regmap, AW8697_REG_BSTCFG,
+				 AW8697_BSTCFG_PEAKCUR_MASK, AW8697_BSTCFG_PEAKCUR_3P5A);
+	if (ret)
+		goto err_io;
+	ret = regmap_write(h->regmap, AW8697_REG_DATDBG, gain);
+	if (ret)
+		goto err_io;
+	/* Repeat calibrated SRAM wave #1 (stock K40 RAM_LOOP_MODE) */
+	ret = regmap_write(h->regmap, AW8697_REG_WAVSEQ1, 0x01);
+	if (ret)
+		goto err_io;
+	ret = regmap_write(h->regmap, AW8697_REG_WAVSEQ2, 0x00);
+	if (ret)
+		goto err_io;
+	ret = regmap_write(h->regmap, AW8697_REG_WAVLOOP1, 0x0f);
+	if (ret)
+		goto err_io;
+	ret = regmap_write(h->regmap, AW8697_REG_MAIN_LOOP, 0x00);
+	if (ret)
+		goto err_io;
+	ret = regmap_write(h->regmap, AW8697_REG_GO, 0x01);
+	if (ret)
+		goto err_io;
+
+	WRITE_ONCE(h->play_seq, READ_ONCE(h->play_seq) + 1);
+	h->active = true;
+	hrtimer_start(&h->timer, ms_to_ktime(duration_ms), HRTIMER_MODE_REL);
+	return;
+
+err_io:
+	h->active = false;
+	dev_err_ratelimited(&h->client->dev, "aw8697 play_ram_loop I2C error: %d\n", ret);
+}
+
 static void aw8697_hw_play_cont(struct aw8697_haptic *h, u32 duration_ms)
 {
 	u32 drv_lvl;
@@ -606,8 +704,24 @@ static void aw8697_cmd_work_fn(struct work_struct *work)
 			aw8697_hw_play_cont(h, 30);
 		break;
 
+	case AW8697_CMD_FF_PREBAKED:
+		if (gain)
+			WRITE_ONCE(h->gain, gain);
+		WRITE_ONCE(h->effect_id, val);
+		aw8697_ensure_ram_loaded(h);
+		if (h->ram_loaded) {
+			u32 wave = (val < h->ram_waves) ? (val + 1) :
+				   ((val % h->ram_waves) + 1);
+			aw8697_hw_play_ram(h, wave);
+		} else {
+			aw8697_hw_play_cont(h, 20);
+		}
+		break;
+
+	case AW8697_CMD_FF_LOOP:
 	case AW8697_CMD_FF_PLAY:
-		WRITE_ONCE(h->gain, gain);
+		if (gain)
+			WRITE_ONCE(h->gain, gain);
 		WRITE_ONCE(h->duration, val);
 		if (val == 0) {
 			WRITE_ONCE(h->play_seq, READ_ONCE(h->play_seq) + 1);
@@ -620,7 +734,11 @@ static void aw8697_cmd_work_fn(struct work_struct *work)
 			else
 				aw8697_hw_play_cont(h, val);
 		} else {
-			aw8697_hw_play_cont(h, val);
+			aw8697_ensure_ram_loaded(h);
+			if (h->ram_loaded)
+				aw8697_hw_play_ram_loop(h, val);
+			else
+				aw8697_hw_play_cont(h, val);
 		}
 		break;
 
@@ -650,7 +768,9 @@ static int aw8697_ff_upload(struct input_dev *dev, struct ff_effect *effect,
 			    struct ff_effect *old)
 {
 	struct aw8697_haptic *h = input_get_drvdata(dev);
-	u32 mag = 0, gain, dur;
+	s16 custom_data[AW8697_CUSTOM_DATA_LEN] = { 0 };
+	u32 mag = 0, gain, dur, eff_id = 0;
+	bool is_prebaked = false;
 	unsigned long flags;
 
 	if (effect->id < 0 || effect->id >= AW8697_MAX_FF_EFFECTS)
@@ -659,29 +779,61 @@ static int aw8697_ff_upload(struct input_dev *dev, struct ff_effect *effect,
 	switch (effect->type) {
 	case FF_RUMBLE:
 		mag = effect->u.rumble.strong_magnitude ?: effect->u.rumble.weak_magnitude;
+		dur = effect->replay.length ? effect->replay.length : 20;
 		break;
 	case FF_PERIODIC:
 		mag = abs(effect->u.periodic.magnitude) * 2;
+		dur = effect->replay.length ? effect->replay.length : 20;
+		/*
+		 * Stock Xiaomi/QTI vibratorfeature-hal-service protocol:
+		 * userspace passes custom_data[0] = effect_id via EVIOCSFF and
+		 * reads back duration in custom_data[1] (s) and custom_data[2] (ms).
+		 */
+		if (effect->u.periodic.custom_data &&
+		    effect->u.periodic.custom_len >= AW8697_CUSTOM_DATA_LEN) {
+			u32 play_ms;
+
+			if (copy_from_user(custom_data, effect->u.periodic.custom_data,
+					   sizeof(custom_data)))
+				return -EFAULT;
+			if (custom_data[0] < 0 || custom_data[0] > AW8697_EFFECT_MAX)
+				return 0;
+			eff_id = (u32)custom_data[0];
+			is_prebaked = true;
+			if (eff_id < AW8697_EFFECT_BOUNDARY)
+				play_ms = aw8697_prebaked_ms[eff_id];
+			else
+				play_ms = 40;
+			dur = play_ms;
+			custom_data[1] = (s16)(play_ms / 1000);
+			custom_data[2] = (s16)play_ms;
+			if (copy_to_user(effect->u.periodic.custom_data, custom_data,
+					 sizeof(custom_data)))
+				return -EFAULT;
+		}
 		break;
 	case FF_CONSTANT:
 		mag = abs(effect->u.constant.level) * 2;
+		dur = effect->replay.length ? effect->replay.length : 20;
 		break;
 	default:
 		mag = 0x8000;
+		dur = effect->replay.length ? effect->replay.length : 20;
 		break;
 	}
 
 	if (mag > 0xffff)
 		mag = 0xffff;
 
-	gain = mag ? (mag * 0x80) / 0xffff : 0x60;
-	if (gain < 0x20)
-		gain = 0x20;
-	dur = effect->replay.length ? effect->replay.length : 20;
+	gain = mag ? (mag * 0x80) / 0xffff : READ_ONCE(h->gain);
+	gain = clamp_t(u32, gain, 0x18, 0x80);
 
 	spin_lock_irqsave(&h->state_lock, flags);
 	h->ff_slots[effect->id].duration_ms = dur;
 	h->ff_slots[effect->id].gain = gain;
+	h->ff_slots[effect->id].effect_id = eff_id;
+	h->ff_slots[effect->id].type = effect->type;
+	h->ff_slots[effect->id].is_prebaked = is_prebaked;
 	h->ff_slots[effect->id].valid = true;
 	spin_unlock_irqrestore(&h->state_lock, flags);
 	return 0;
@@ -691,8 +843,9 @@ static int aw8697_ff_playback(struct input_dev *dev, int effect_id, int val)
 {
 	struct aw8697_haptic *h = input_get_drvdata(dev);
 	unsigned long flags;
-	u32 dur = 0, gain = 0x60;
-	bool valid = false;
+	u32 dur = 0, gain = 0x60, eff_id = 0;
+	u16 type = 0;
+	bool valid = false, is_prebaked = false;
 
 	if (effect_id < 0 || effect_id >= AW8697_MAX_FF_EFFECTS)
 		return -EINVAL;
@@ -703,10 +856,19 @@ static int aw8697_ff_playback(struct input_dev *dev, int effect_id, int val)
 		if (valid) {
 			dur = h->ff_slots[effect_id].duration_ms;
 			gain = h->ff_slots[effect_id].gain;
+			eff_id = h->ff_slots[effect_id].effect_id;
+			type = h->ff_slots[effect_id].type;
+			is_prebaked = h->ff_slots[effect_id].is_prebaked;
 		}
 		spin_unlock_irqrestore(&h->state_lock, flags);
-		if (valid)
-			aw8697_submit_cmd(h, AW8697_CMD_FF_PLAY, dur, gain);
+		if (valid) {
+			if (is_prebaked)
+				aw8697_submit_cmd(h, AW8697_CMD_FF_PREBAKED, eff_id, gain);
+			else if (type == FF_CONSTANT)
+				aw8697_submit_cmd(h, AW8697_CMD_FF_LOOP, dur, gain);
+			else
+				aw8697_submit_cmd(h, AW8697_CMD_FF_PLAY, dur, gain);
+		}
 	} else {
 		aw8697_submit_cmd(h, AW8697_CMD_STOP, 0, 0);
 	}
