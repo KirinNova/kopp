@@ -65,25 +65,22 @@ done
     fi
 ) &
 
-# Bring up ADSP, CDSP, and SLPI remoteprocs now that stock K40 PIL reserved-memory
-# addresses (0x8bb00000 / 0x87800000 / 0x88c00000) match TZ expectations.
-for target_dsp in adsp cdsp slpi; do
-    for rp in /sys/class/remoteproc/remoteproc*; do
-        [ -r "$rp/name" ] || continue
-        if [ "$(cat "$rp/name" 2>/dev/null)" = "$target_dsp" ]; then
-            if [ "$(cat "$rp/state" 2>/dev/null)" = "offline" ]; then
-                echo start > "$rp/state" 2>>"$LOG" || true
-                echo "Started $target_dsp remoteproc ($rp): state=$(cat "$rp/state" 2>/dev/null)" >> "$LOG"
-                if [ "$target_dsp" = "adsp" ]; then
-                    for _a in 1 2 3 4 5; do
-                        grep -q '[0-9]' /proc/asound/cards 2>/dev/null && break
-                        sleep 1
-                    done
-                fi
-            fi
-            break
+# Bring up ADSP remoteproc only; keep cdsp & slpi deferred until HyperOS 4 TZ/XPU
+# PIL layout is verified from device vendor_boot/ELF headers (starting cdsp/slpi with
+# mismatched TZ regions triggers an XPU violation and reboots into Fastboot).
+for rp in /sys/class/remoteproc/remoteproc*; do
+    [ -r "$rp/name" ] || continue
+    if [ "$(cat "$rp/name" 2>/dev/null)" = "adsp" ]; then
+        if [ "$(cat "$rp/state" 2>/dev/null)" = "offline" ]; then
+            echo start > "$rp/state" 2>>"$LOG" || true
+            echo "Started ADSP remoteproc ($rp): state=$(cat "$rp/state" 2>/dev/null)" >> "$LOG"
+            for _a in 1 2 3 4 5; do
+                grep -q '[0-9]' /proc/asound/cards 2>/dev/null && break
+                sleep 1
+            done
         fi
-    done
+        break
+    fi
 done
 
 # Label the real per-domain FastRPC nodes AFTER DSPs come online (so newly created
