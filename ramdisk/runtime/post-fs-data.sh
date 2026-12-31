@@ -335,7 +335,7 @@ SCRIPT_DIR="${0%/*}"
         done
     fi
 
-    if { [ -r /vendor/firmware_mnt/image/venus.mdt ] || [ -r "$FW_STAGE/qcom/vpu-1.0/venus.mbn" ]; } && [ -d /sys/bus/platform/devices/aa00000.video-codec ] && [ ! -d /sys/bus/platform/drivers/qcom-venus/aa00000.video-codec ]; then
+    if [ -r "$FW_STAGE/qcom/vpu-1.0/venus.mbn" ] && [ -d /sys/bus/platform/devices/aa00000.video-codec ] && [ ! -d /sys/bus/platform/drivers/qcom-venus/aa00000.video-codec ]; then
         echo aa00000.video-codec > /sys/bus/platform/drivers/qcom-venus/bind 2>>"$LOG" && echo "Rebound qcom-venus (aa00000.video-codec)" >> "$LOG" || true
     fi
 ) &
