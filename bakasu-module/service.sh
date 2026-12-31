@@ -65,30 +65,34 @@ done
     fi
 ) &
 
-# Label the real per-domain FastRPC nodes. Never alias one DSP domain to another:
-# the 4.19 client opens adsprpc-smd/sdsprpc-smd/cdsprpc-smd by domain.
+# Bring up ADSP, CDSP, and SLPI remoteprocs now that stock K40 PIL reserved-memory
+# addresses (0x8bb00000 / 0x87800000 / 0x88c00000) match TZ expectations.
+for target_dsp in adsp cdsp slpi; do
+    for rp in /sys/class/remoteproc/remoteproc*; do
+        [ -r "$rp/name" ] || continue
+        if [ "$(cat "$rp/name" 2>/dev/null)" = "$target_dsp" ]; then
+            if [ "$(cat "$rp/state" 2>/dev/null)" = "offline" ]; then
+                echo start > "$rp/state" 2>>"$LOG" || true
+                echo "Started $target_dsp remoteproc ($rp): state=$(cat "$rp/state" 2>/dev/null)" >> "$LOG"
+                if [ "$target_dsp" = "adsp" ]; then
+                    for _a in 1 2 3 4 5; do
+                        grep -q '[0-9]' /proc/asound/cards 2>/dev/null && break
+                        sleep 1
+                    done
+                fi
+            fi
+            break
+        fi
+    done
+done
+
+# Label the real per-domain FastRPC nodes AFTER DSPs come online (so newly created
+# /dev/adsprpc-smd*, /dev/cdsprpc-smd*, /dev/sdsprpc-smd* receive qdsp_device).
 for dev in adsprpc-smd adsprpc-smd-secure sdsprpc-smd sdsprpc-smd-secure \
            cdsprpc-smd cdsprpc-smd-secure mdsprpc-smd mdsprpc-smd-secure; do
     [ -c "/dev/$dev" ] || continue
     chmod 0666 "/dev/$dev" 2>/dev/null || true
     chcon u:object_r:qdsp_device:s0 "/dev/$dev" 2>/dev/null || true
-done
-
-# Bring up ADSP remoteproc (verified clean on 6.18: msm/adsp/audio_pd UP) so APR/q6asm
-# registers the SM8250 dual-CS35L41 sound card. Keep slpi & cdsp deferred until TZ/XPU fix.
-for rp in /sys/class/remoteproc/remoteproc*; do
-    [ -r "$rp/name" ] || continue
-    if [ "$(cat "$rp/name" 2>/dev/null)" = "adsp" ]; then
-        if [ "$(cat "$rp/state" 2>/dev/null)" = "offline" ]; then
-            echo start > "$rp/state" 2>>"$LOG" || true
-            echo "Started ADSP remoteproc ($rp): state=$(cat "$rp/state" 2>/dev/null)" >> "$LOG"
-            for _a in 1 2 3 4 5; do
-                grep -q '[0-9]' /proc/asound/cards 2>/dev/null && break
-                sleep 1
-            done
-        fi
-        break
-    fi
 done
 
 if command -v tinymix >/dev/null 2>&1; then
@@ -309,7 +313,7 @@ fi
 for vdir in /sys/class/leds/vibrator /sys/bus/i2c/devices/*-005a; do
     [ -d "$vdir" ] || continue
     VREAL=$(readlink -f "$vdir" 2>/dev/null || echo "$vdir")
-    for vf in activate duration gain vmax state index ram_vbat_comp activate_mode effect_id auto_boost seq loop rtp f0 brightness; do
+    for vf in activate duration gain vmax state index ram_vbat_comp activate_mode effect_id auto_boost seq loop rtp f0 f0_value f0_save osc_save custom_wave brightness; do
         [ -e "$VREAL/$vf" ] || continue
         chown system:system "$VREAL/$vf" 2>/dev/null || true
         chmod 0664 "$VREAL/$vf" 2>/dev/null || true

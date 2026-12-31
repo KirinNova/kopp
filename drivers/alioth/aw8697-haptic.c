@@ -46,21 +46,52 @@
 #define AW8697_REG_FIFO_AFH     0x25
 #define AW8697_REG_FIFO_AFL     0x26
 #define AW8697_REG_DATCTRL      0x2b
+#define AW8697_REG_PWMPRC       0x2d
+#define AW8697_REG_PWMDBG       0x2e
+#define AW8697_REG_BSTDBG1      0x31
+#define AW8697_REG_BSTDBG2      0x32
+#define AW8697_REG_BSTDBG3      0x33
 #define AW8697_REG_BSTCFG       0x34
-#define AW8697_REG_DATDBG       0x35
+#define AW8697_REG_ANADBG       0x35
+#define AW8697_REG_DATDBG       0x39
+#define AW8697_REG_BSTDBG4      0x3a
+#define AW8697_REG_PRLVL        0x3e
 #define AW8697_REG_RAMADDRH     0x40
 #define AW8697_REG_RAMADDRL     0x41
 #define AW8697_REG_RAMDATA      0x42
+#define AW8697_REG_BST_AUTO     0x47
 #define AW8697_REG_CONT_CTRL    0x48
 #define AW8697_REG_F_PRE_H      0x49
 #define AW8697_REG_F_PRE_L      0x4a
 #define AW8697_REG_TD_H         0x4b
 #define AW8697_REG_TD_L         0x4c
 #define AW8697_REG_TSET         0x4d
-#define AW8697_REG_SW_BRAKE     0x5b
-#define AW8697_REG_R_SPARE      0x74
+#define AW8697_REG_R_SPARE      0x5d
+#define AW8697_REG_DETCTRL      0x5f
+#define AW8697_REG_ZC_THRSH_H   0x72
+#define AW8697_REG_ZC_THRSH_L   0x73
+#define AW8697_REG_BEMF_NUM     0x78
+#define AW8697_REG_TIME_NZC     0x7a
 #define AW8697_REG_DRV_LVL      0x7b
 #define AW8697_REG_DRV_LVL_OV   0x7c
+
+/* Official Awinic AW8697 bitfields (aw8697_reg.h) */
+#define AW8697_DATCTRL_FC_1000HZ        (3 << 6)
+#define AW8697_DATCTRL_LPF_ENABLE       BIT(5)
+#define AW8697_PWMDBG_PWM_MODE_MASK     (3 << 5)
+#define AW8697_PWMDBG_PWM_24K           (2 << 5)
+#define AW8697_BSTCFG_PEAKCUR_MASK      (7 << 0)
+#define AW8697_BSTCFG_PEAKCUR_3P5A      (5 << 0)
+#define AW8697_ANADBG_IOC_MASK          (3 << 2)
+#define AW8697_ANADBG_IOC_4P65A         (3 << 2)
+#define AW8697_BSTDBG4_BSTVOL_MASK      (0x1f << 1)
+#define AW8697_DETCTRL_PROTECT_MASK     BIT(5)
+#define AW8697_DETCTRL_PROTECT_NO_ACT   BIT(5)
+#define AW8697_PWMPRC_PRC_MASK          BIT(7)
+#define AW8697_PRLVL_PR_MASK            BIT(7)
+#define AW8697_CONT_CTRL_ZC_EN          BIT(7)
+#define AW8697_CONT_CTRL_CLOSE_PLAY     BIT(3)
+#define AW8697_CONT_CTRL_AUTO_BRK_EN    BIT(0)
 
 /* Official Xiaomi umi-q-oss AW8697_REG_SYSCTRL (0x04) bitfields */
 #define AW8697_SYSCTRL_RAMINIT_MASK   BIT(5)
@@ -120,6 +151,7 @@ struct aw8697_haptic {
 	u32 vmax;
 	u32 index;
 	u32 f0;
+	u32 osc_cali_data;
 	u32 ram_vbat_comp;
 	u32 activate_mode;
 	u32 effect_id;
@@ -166,6 +198,33 @@ static int aw8697_hw_stop(struct aw8697_haptic *h)
 	if (ret)
 		dev_err_ratelimited(&h->client->dev, "aw8697 stop SYSCTRL failed: %d\n", ret);
 	return ret;
+}
+
+static void aw8697_hw_init(struct aw8697_haptic *h)
+{
+	/* Stock K40 (alioth) AW8697 analog/boost/PWM init sequence */
+	aw8697_hw_stop(h);
+	regmap_update_bits(h->regmap, AW8697_REG_PWMDBG,
+			   AW8697_PWMDBG_PWM_MODE_MASK, AW8697_PWMDBG_PWM_24K);
+	/* Disable motor-protect auto-shutdown while keeping hardware limits */
+	regmap_update_bits(h->regmap, AW8697_REG_DETCTRL,
+			   AW8697_DETCTRL_PROTECT_MASK, AW8697_DETCTRL_PROTECT_NO_ACT);
+	regmap_update_bits(h->regmap, AW8697_REG_PWMPRC, AW8697_PWMPRC_PRC_MASK, 0);
+	regmap_update_bits(h->regmap, AW8697_REG_PRLVL, AW8697_PRLVL_PR_MASK, 0);
+	/* Boost converter debug/peak current/overcurrent presets */
+	regmap_write(h->regmap, AW8697_REG_BSTDBG1, 0x30);
+	regmap_write(h->regmap, AW8697_REG_BSTDBG2, 0xeb);
+	regmap_write(h->regmap, AW8697_REG_BSTDBG3, 0xd4);
+	regmap_write(h->regmap, AW8697_REG_TSET, 0x12);
+	regmap_write(h->regmap, AW8697_REG_R_SPARE, 0x68);
+	regmap_update_bits(h->regmap, AW8697_REG_ANADBG,
+			   AW8697_ANADBG_IOC_MASK, AW8697_ANADBG_IOC_4P65A);
+	regmap_update_bits(h->regmap, AW8697_REG_BSTCFG,
+			   AW8697_BSTCFG_PEAKCUR_MASK, AW8697_BSTCFG_PEAKCUR_3P5A);
+	regmap_update_bits(h->regmap, AW8697_REG_BSTDBG4,
+			   AW8697_BSTDBG4_BSTVOL_MASK, (0x11 & 0x1f) << 1);
+	regmap_write(h->regmap, AW8697_REG_BST_AUTO, 0x00);
+	regmap_write(h->regmap, AW8697_REG_DATDBG, 0x80);
 }
 
 static int aw8697_load_ram_fw(struct aw8697_haptic *h, const struct firmware *fw)
@@ -334,10 +393,12 @@ static void aw8697_hw_play_ram(struct aw8697_haptic *h, u32 wave_id)
 	if (ret)
 		goto err_io;
 
-	ret = regmap_write(h->regmap, AW8697_REG_DATCTRL, 0x00);
+	ret = regmap_update_bits(h->regmap, AW8697_REG_BSTDBG4,
+				 AW8697_BSTDBG4_BSTVOL_MASK, (bst_vol & 0x1f) << 1);
 	if (ret)
 		goto err_io;
-	ret = regmap_write(h->regmap, AW8697_REG_BSTCFG, 0x60 | (bst_vol & 0x1f));
+	ret = regmap_update_bits(h->regmap, AW8697_REG_BSTCFG,
+				 AW8697_BSTCFG_PEAKCUR_MASK, AW8697_BSTCFG_PEAKCUR_3P5A);
 	if (ret)
 		goto err_io;
 	ret = regmap_write(h->regmap, AW8697_REG_DATDBG, gain);
@@ -409,14 +470,28 @@ static void aw8697_hw_play_cont(struct aw8697_haptic *h, u32 duration_ms)
 	if (ret)
 		goto err_io;
 
-	/* 170 Hz LRA preset from umi stock DT (vib_f0_pre = 0x06a4) */
-	ret = regmap_write(h->regmap, AW8697_REG_BSTCFG, 0x60 | 0x0c);
+	/* Stock K40 (alioth) 170 Hz LRA CONT sequence (vib_f0_pre = 0x06a4, vmax = 0x11) */
+	ret = regmap_update_bits(h->regmap, AW8697_REG_BSTDBG4,
+				 AW8697_BSTDBG4_BSTVOL_MASK, (0x11 & 0x1f) << 1);
+	if (ret)
+		goto err_io;
+	ret = regmap_update_bits(h->regmap, AW8697_REG_BSTCFG,
+				 AW8697_BSTCFG_PEAKCUR_MASK, AW8697_BSTCFG_PEAKCUR_3P5A);
+	if (ret)
+		goto err_io;
+	ret = regmap_write(h->regmap, AW8697_REG_DATCTRL,
+			   AW8697_DATCTRL_FC_1000HZ | AW8697_DATCTRL_LPF_ENABLE);
 	if (ret)
 		goto err_io;
 	ret = regmap_write(h->regmap, AW8697_REG_F_PRE_H, 0x06);
 	if (ret)
 		goto err_io;
 	ret = regmap_write(h->regmap, AW8697_REG_F_PRE_L, 0xa4);
+	if (ret)
+		goto err_io;
+	ret = regmap_write(h->regmap, AW8697_REG_CONT_CTRL,
+			   AW8697_CONT_CTRL_ZC_EN | AW8697_CONT_CTRL_CLOSE_PLAY |
+			   AW8697_CONT_CTRL_AUTO_BRK_EN);
 	if (ret)
 		goto err_io;
 	ret = regmap_write(h->regmap, AW8697_REG_TD_H, 0x00);
@@ -428,13 +503,16 @@ static void aw8697_hw_play_cont(struct aw8697_haptic *h, u32 duration_ms)
 	ret = regmap_write(h->regmap, AW8697_REG_TSET, 0x12);
 	if (ret)
 		goto err_io;
-	ret = regmap_write(h->regmap, AW8697_REG_SW_BRAKE, 0x2c);
+	ret = regmap_write(h->regmap, AW8697_REG_ZC_THRSH_H, 0x08);
 	if (ret)
 		goto err_io;
-	ret = regmap_write(h->regmap, AW8697_REG_R_SPARE, 0x68);
+	ret = regmap_write(h->regmap, AW8697_REG_ZC_THRSH_L, 0xf8);
 	if (ret)
 		goto err_io;
-	ret = regmap_write(h->regmap, AW8697_REG_CONT_CTRL, 0x81);
+	ret = regmap_write(h->regmap, AW8697_REG_BEMF_NUM, 0x05);
+	if (ret)
+		goto err_io;
+	ret = regmap_write(h->regmap, AW8697_REG_TIME_NZC, 0x23);
 	if (ret)
 		goto err_io;
 	ret = regmap_write(h->regmap, AW8697_REG_DRV_LVL, drv_lvl);
@@ -920,6 +998,61 @@ static ssize_t f0_show(struct device *dev, struct device_attribute *attr, char *
 }
 static DEVICE_ATTR_RO(f0);
 
+static ssize_t f0_value_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
+	return sysfs_emit(buf, "%u\n", READ_ONCE(h->f0));
+}
+static DEVICE_ATTR_RO(f0_value);
+
+static ssize_t f0_save_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
+	return sysfs_emit(buf, "%u\n", READ_ONCE(h->f0));
+}
+
+static ssize_t f0_save_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
+	u32 val;
+
+	if (kstrtou32(buf, 0, &val) == 0 && val > 0)
+		WRITE_ONCE(h->f0, val);
+	return count;
+}
+static DEVICE_ATTR(f0_save, 0664, f0_save_show, f0_save_store);
+
+static ssize_t osc_save_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
+	return sysfs_emit(buf, "%u\n", READ_ONCE(h->osc_cali_data));
+}
+
+static ssize_t osc_save_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct aw8697_haptic *h = aw8697_from_dev(dev);
+	u32 val;
+
+	if (kstrtou32(buf, 0, &val) == 0)
+		WRITE_ONCE(h->osc_cali_data, val);
+	return count;
+}
+static DEVICE_ATTR(osc_save, 0664, osc_save_show, osc_save_store);
+
+static ssize_t custom_wave_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "0\n");
+}
+
+static ssize_t custom_wave_store(struct device *dev, struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	return count;
+}
+static DEVICE_ATTR(custom_wave, 0664, custom_wave_show, custom_wave_store);
+
 static struct attribute *aw8697_attrs[] = {
 	&dev_attr_activate.attr,
 	&dev_attr_duration.attr,
@@ -935,6 +1068,10 @@ static struct attribute *aw8697_attrs[] = {
 	&dev_attr_loop.attr,
 	&dev_attr_rtp.attr,
 	&dev_attr_f0.attr,
+	&dev_attr_f0_value.attr,
+	&dev_attr_f0_save.attr,
+	&dev_attr_osc_save.attr,
+	&dev_attr_custom_wave.attr,
 	NULL,
 };
 
@@ -1090,12 +1227,12 @@ static int aw8697_probe(struct i2c_client *client)
 	if (chipid != AW8697_CHIPID)
 		dev_warn(&client->dev, "unexpected chipid 0x%02x (expected 0x97)\n", chipid);
 
-	/* Mask interrupts and place in standby */
+	/* Mask interrupts and apply stock K40 AW8697 analog/boost/PWM init */
 	regmap_write(h->regmap, AW8697_REG_SYSINTM, 0xff);
-	aw8697_hw_stop(h);
+	aw8697_hw_init(h);
 
 	i2c_set_clientdata(client, h);
-	strscpy(client->name, "awinic_haptic", sizeof(client->name));
+	strscpy(client->name, "aw8697_haptic", sizeof(client->name));
 
 	ret = devm_device_add_group(&client->dev, &aw8697_attr_group);
 	if (ret)
@@ -1190,6 +1327,7 @@ static const struct of_device_id aw8697_of_match[] = {
 MODULE_DEVICE_TABLE(of, aw8697_of_match);
 
 static const struct i2c_device_id aw8697_id[] = {
+	{ "aw8697_haptic" },
 	{ "awinic_haptic" },
 	{ }
 };
@@ -1197,7 +1335,7 @@ MODULE_DEVICE_TABLE(i2c, aw8697_id);
 
 static struct i2c_driver aw8697_driver = {
 	.driver = {
-		.name = "awinic_haptic",
+		.name = "aw8697_haptic",
 		.of_match_table = aw8697_of_match,
 	},
 	.probe = aw8697_probe,

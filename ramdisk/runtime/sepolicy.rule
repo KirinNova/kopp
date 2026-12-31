@@ -169,3 +169,24 @@ allow hal_vibrator_default sysfs file { read write open getattr }
 allow hal_vibrator_default input_device dir { read open search getattr }
 allow hal_vibrator_default input_device chr_file { read write open getattr ioctl }
 allow hal_vibrator_default device chr_file { read write open getattr ioctl }
+
+# 15. Real-hardware Enforcing AVC fixes (citsensor, NFC, Fingerprint, Display/FRC props, FastRPC)
+allow vendor_hal_citsensorservice_xiaomi_default default_prop file { read open getattr map }
+allow hal_nfc_default default_prop file { read open getattr map }
+allow hal_nfc_default persist_debug_prop file { read open getattr map }
+allow nfc mcd_data_file dir { search getattr open read }
+allow nfc vendor_nfc_vendor_data_file dir { search getattr open read }
+allow nfc vendor_turbosched_prop file { read open getattr map }
+allow hal_fingerprint_default default_prop file { read open getattr map }
+allow hal_fingerprint_default persist_debug_prop file { read open getattr map }
+allow platform_app_36 vendor_display_prop file { read open getattr map }
+allow platform_app_36 vendor_frc_prop file { read open getattr map }
+allow platform_app_36 vendor_turbosched_prop file { read open getattr map }
+allow surfaceflinger vendor_frc_prop file { read open getattr map }
+allow platform_app vendor_mm_mi_prop file { read open getattr map }
+allow system_app keyguard_config_prop file { read open getattr map }
+allow system_suspend sysfs file { read open getattr }
+allow system_server sysfs file { read open getattr }
+allow system_app sysfs file { read open getattr }
+allow vendor_hal_perf_default sysfs file { read open getattr }
+allow hal_camera_default qdsp_device chr_file { open read write ioctl getattr }

@@ -131,7 +131,7 @@ fi
 for vdir in /sys/class/leds/vibrator /sys/bus/i2c/devices/*-005a; do
     [ -d "$vdir" ] || continue
     VREAL=$(readlink -f "$vdir" 2>/dev/null || echo "$vdir")
-    for vf in activate duration gain vmax state index ram_vbat_comp activate_mode effect_id auto_boost seq loop rtp f0 brightness; do
+    for vf in activate duration gain vmax state index ram_vbat_comp activate_mode effect_id auto_boost seq loop rtp f0 f0_value f0_save osc_save custom_wave brightness; do
         [ -e "$VREAL/$vf" ] || continue
         chown system:system "$VREAL/$vf" 2>/dev/null || true
         chmod 0664 "$VREAL/$vf" 2>/dev/null || true
