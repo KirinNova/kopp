@@ -335,7 +335,7 @@ SCRIPT_DIR="${0%/*}"
         done
     fi
 
-    if [ -r "$FW_STAGE/qcom/vpu-1.0/venus.mbn" ] && [ -d /sys/bus/platform/devices/aa00000.video-codec ] && [ ! -d /sys/bus/platform/drivers/qcom-venus/aa00000.video-codec ]; then
+    if { [ -r /vendor/firmware_mnt/image/venus.mdt ] || [ -r "$FW_STAGE/qcom/vpu-1.0/venus.mbn" ]; } && [ -d /sys/bus/platform/devices/aa00000.video-codec ] && [ ! -d /sys/bus/platform/drivers/qcom-venus/aa00000.video-codec ]; then
         echo aa00000.video-codec > /sys/bus/platform/drivers/qcom-venus/bind 2>>"$LOG" && echo "Rebound qcom-venus (aa00000.video-codec)" >> "$LOG" || true
     fi
 ) &
@@ -350,6 +350,12 @@ done
 for pdev in /sys/bus/pci/devices/*; do
     [ -w "$pdev/power/control" ] && echo on > "$pdev/power/control" 2>/dev/null || true
 done
+
+# Set /dev/lirc0 permissions for ir-bridge (uid=1000, hal_ir_default)
+if [ -c /dev/lirc0 ]; then
+    chown system:system /dev/lirc0 2>/dev/null || true
+    chmod 0660 /dev/lirc0 2>/dev/null || true
+fi
 
 # Set /dev/esoc-0 permissions for vendor mdm_helper / rild / per_mgr
 if [ -c /dev/esoc-0 ]; then

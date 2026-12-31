@@ -74,8 +74,13 @@ for rp in /sys/class/remoteproc/remoteproc*; do
         if [ "$(cat "$rp/state" 2>/dev/null)" = "offline" ]; then
             echo start > "$rp/state" 2>>"$LOG" || true
             echo "Started ADSP remoteproc ($rp): state=$(cat "$rp/state" 2>/dev/null)" >> "$LOG"
-            for _a in 1 2 3 4 5; do
-                grep -q '[0-9]' /proc/asound/cards 2>/dev/null && break
+            for _a in 1 2 3 4 5 6 7 8; do
+                if grep -q '[0-9]' /proc/asound/cards 2>/dev/null; then
+                    echo "Soundcard online after ADSP boot: $(cat /proc/asound/cards 2>/dev/null | tr '\n' ' ')" >> "$LOG"
+                    setprop ctl.restart vendor.audio-hal 2>/dev/null || true
+                    setprop ctl.restart audioserver 2>/dev/null || true
+                    break
+                fi
                 sleep 1
             done
         fi

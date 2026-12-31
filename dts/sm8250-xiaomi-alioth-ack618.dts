@@ -286,68 +286,73 @@
 			no-map;
 		};
 
-		camera_mem: memory@8be00000 {
-			reg = <0x0 0x8be00000 0x0 0x00500000>;
+		/* Verified against real HyperOS 4 vendor_boot_a (dtb_0/1/2) and adsp.mdt
+		 * ELF (37.00 MiB): pil_adsp_region sits at 0x8bb00000 (strictly above
+		 * removed_mem 0x80b00000..0x8ba00000), followed by spss@8e000000 and
+		 * cdsp_secure_heap@8e100000..0x92700000. Placing adsp_mem at 0x91700000
+		 * overlapped cdsp_secure_heap and caused TZ qcom_scm_pas_mem_setup -22. */
+		adsp_mem: adsp@8bb00000 {
+			reg = <0x0 0x8bb00000 0x0 0x02500000>;
 			no-map;
 		};
 
-		wlan_mem: memory@8c300000 {
-			reg = <0x0 0x8c300000 0x0 0x00100000>;
+		spss_mem: spss@8e000000 {
+			reg = <0x0 0x8e000000 0x0 0x00100000>;
 			no-map;
 		};
 
-		ipa_fw_mem: memory@8c400000 {
-			reg = <0x0 0x8c400000 0x0 0x00010000>;
+		cdsp_secure_heap: cdsp-secure-heap@8e100000 {
+			reg = <0x0 0x8e100000 0x0 0x04600000>;
 			no-map;
 		};
 
-		ipa_gsi_mem: memory@8c410000 {
-			reg = <0x0 0x8c410000 0x0 0x0000a000>;
+		camera_mem: memory@92700000 {
+			reg = <0x0 0x92700000 0x0 0x00500000>;
 			no-map;
 		};
 
-		gpu_mem: memory@8c41a000 {
-			reg = <0x0 0x8c41a000 0x0 0x00002000>;
+		wlan_mem: memory@92c00000 {
+			reg = <0x0 0x92c00000 0x0 0x00100000>;
 			no-map;
 		};
 
-		npu_mem: memory@8c500000 {
-			reg = <0x0 0x8c500000 0x0 0x00500000>;
+		ipa_fw_mem: memory@92d00000 {
+			reg = <0x0 0x92d00000 0x0 0x00010000>;
 			no-map;
 		};
 
-		video_mem: memory@8ca00000 {
-			reg = <0x0 0x8ca00000 0x0 0x00500000>;
+		ipa_gsi_mem: memory@92d10000 {
+			reg = <0x0 0x92d10000 0x0 0x0000a000>;
 			no-map;
 		};
 
-		cvp_mem: memory@8cf00000 {
-			reg = <0x0 0x8cf00000 0x0 0x00500000>;
+		gpu_mem: memory@92d1a000 {
+			reg = <0x0 0x92d1a000 0x0 0x00002000>;
 			no-map;
 		};
 
-		cdsp_mem: memory@8d400000 {
-			reg = <0x0 0x8d400000 0x0 0x01400000>;
+		npu_mem: memory@92e00000 {
+			reg = <0x0 0x92e00000 0x0 0x00500000>;
 			no-map;
 		};
 
-		slpi_mem: slpi@8e800000 {
-			reg = <0x0 0x8e800000 0x0 0x02f00000>;
+		video_mem: memory@93300000 {
+			reg = <0x0 0x93300000 0x0 0x00500000>;
 			no-map;
 		};
 
-		adsp_mem: adsp@91700000 {
-			reg = <0x0 0x91700000 0x0 0x02500000>;
+		cvp_mem: memory@93800000 {
+			reg = <0x0 0x93800000 0x0 0x00500000>;
 			no-map;
 		};
 
-		spss_mem: spss@93c00000 {
-			reg = <0x0 0x93c00000 0x0 0x00100000>;
+		cdsp_mem: memory@93d00000 {
+			reg = <0x0 0x93d00000 0x0 0x01400000>;
 			no-map;
 		};
 
-		cdsp_secure_heap: cdsp-secure-heap@93d00000 {
-			reg = <0x0 0x93d00000 0x0 0x04600000>;
+		slpi_mem: slpi@95100000 {
+			reg = <0x0 0x95100000 0x0 0x02f00000>;
 			no-map;
 		};
 
@@ -1652,6 +1657,7 @@
 };
 
 &venus {
+	firmware-name = "venus.mdt";
 	status = "okay";
 };
 
