@@ -1641,10 +1641,11 @@
 	};
 };
 
-/* Deferred until stock HyperOS 4 dtbo PIL addresses are verified so neither
- * kernel auto_boot nor userspace can touch unverified TZ/XPU regions. */
+/* Verified HyperOS 4 PIL regions (slpi@8e800000, cdsp@8d400000, cdsp-secure-heap@93d00000).
+ * Early kernel probe defers cleanly until /vendor/firmware_mnt is mounted, and service.sh
+ * starts SLPI/CDSP post-boot with automatic crash-trip guards. */
 &slpi {
-	status = "disabled";
+	status = "okay";
 	firmware-name = "slpi.mdt";
 
 	glink-edge {
@@ -1657,7 +1658,7 @@
 };
 
 &cdsp {
-	status = "disabled";
+	status = "okay";
 	firmware-name = "cdsp.mdt";
 };
 

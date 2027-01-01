@@ -161,12 +161,68 @@ fi
         fi
     done
 
+    # Bring up SLPI (Sensors) and CDSP remoteprocs post-boot with automatic trip-guards
+    for _rname in slpi cdsp; do
+        _dis="/data/local/tmp/disable_${_rname}"
+        _trip="/data/local/tmp/.${_rname}_tripped"
+        if [ -e "$_dis" ] || [ -e "$_trip" ]; then
+            log_sync "[STEP] ${_rname} skipped (disabled or prior trip-guard set)"
+            continue
+        fi
+        for rp in /sys/class/remoteproc/remoteproc*; do
+            [ -r "$rp/name" ] || continue
+            [ "$(cat "$rp/name" 2>/dev/null)" = "$_rname" ] || continue
+            if [ "$(cat "$rp/state" 2>/dev/null)" != "running" ]; then
+                if [ -r "/vendor/firmware_mnt/image/${_rname}.mdt" ]; then
+                    mkdir -p /dev/alioth_fw 2>/dev/null || true
+                    for _rfw in /vendor/firmware_mnt/image/${_rname}.mdt /vendor/firmware_mnt/image/${_rname}.b*; do
+                        [ -r "$_rfw" ] || continue
+                        ln -sf "$_rfw" "/dev/alioth_fw/$(basename "$_rfw")" 2>/dev/null || true
+                    done
+                    [ -w /sys/module/firmware_class/parameters/path ] && \
+                        echo /dev/alioth_fw > /sys/module/firmware_class/parameters/path 2>/dev/null || true
+                fi
+                touch "$_trip" 2>/dev/null || true
+                sync 2>/dev/null || true
+                for _try in 1 2 3 4; do
+                    log_sync "[STEP] starting ${_rname} remoteproc ($rp) try=$_try"
+                    echo start > "$rp/state" 2>>"$LOG" || true
+                    _st=$(cat "$rp/state" 2>/dev/null)
+                    log_sync "[STEP] ${_rname} remoteproc ($rp) try=$_try state=$_st"
+                    [ "$_st" = "running" ] && break
+                    sleep 2
+                done
+                rm -f "$_trip" 2>/dev/null || true
+                sync 2>/dev/null || true
+            fi
+            break
+        done
+    done
+
     for dev in adsprpc-smd adsprpc-smd-secure sdsprpc-smd sdsprpc-smd-secure \
-               cdsprpc-smd cdsprpc-smd-secure mdsprpc-smd mdsprpc-smd-secure; do
+               cdsprpc-smd cdsprpc-smd-secure mdsprpc-smd mdsprpc-smd-secure \
+               fastrpc-adsp fastrpc-sdsp fastrpc-cdsp; do
         [ -c "/dev/$dev" ] || continue
         chmod 0666 "/dev/$dev" 2>/dev/null || true
         chcon u:object_r:qdsp_device:s0 "/dev/$dev" 2>/dev/null || true
     done
+
+    # Start Sensors HAL / sscrpcd ONLY if /dev/sdsprpc-smd is actually present
+    if [ -c /dev/sdsprpc-smd ]; then
+        for _ssvc in vendor.sensors vendor.sensors-hal-2-0-multihal vendor.sensors-hal-2-0; do
+            if [ -n "$(getprop "init.svc.$_ssvc" 2>/dev/null)" ]; then
+                setprop ctl.restart "$_ssvc" 2>/dev/null || true
+                log_sync "[STEP] restarted $_ssvc after SLPI /dev/sdsprpc-smd online"
+            fi
+        done
+    fi
+    # Start cdsprpcd ONLY if /dev/cdsprpc-smd is actually present
+    if [ -c /dev/cdsprpc-smd ]; then
+        if [ -n "$(getprop init.svc.vendor.cdsprpcd 2>/dev/null)" ]; then
+            setprop ctl.start vendor.cdsprpcd 2>/dev/null || true
+            log_sync "[STEP] started vendor.cdsprpcd after CDSP /dev/cdsprpc-smd online"
+        fi
+    fi
 ) &
 
 # Bring up SDX55M 5G modem Mission Mode (AMSS) in background after ADSP is online
@@ -320,7 +376,8 @@ fi
             for _svc in vendor.pd_mapper vendor.per_mgr vendor.tftp_server vendor.qmipriod \
                         vendor.netmgrd vendor.port-bridge \
                         vendor.qcrild vendor.qcrild2 vendor.ril-daemon \
-                        vendor.imsqmidaemon vendor.imsdatadaemon vendor.ims_rtp_daemon; do
+                        vendor.imsqmidaemon vendor.imsdatadaemon vendor.ims_rtp_daemon \
+                        gnss_service vendor.qti.gnss loc_launcher; do
                 if [ -n "$(getprop "init.svc.$_svc" 2>/dev/null)" ]; then
                     setprop ctl.restart "$_svc" 2>/dev/null || true
                     echo "restarted $_svc" >> "$KS_LOG"
@@ -334,14 +391,14 @@ fi
     fi
 ) &
 
-# Venus hardware video codec rebind is gated behind /data/local/tmp/enable_venus
-# until video_mem TZ/XPU & bus-bind stability is confirmed on device.
+# Venus hardware video codec post-boot bind (enabled by default with crash-trip guard)
 (
-    if [ ! -e /data/local/tmp/enable_venus ]; then
-        log_sync "[STEP] qcom-venus deferred (touch /data/local/tmp/enable_venus to test)"
+    _vtrip="/data/local/tmp/.venus_tripped"
+    if [ -e /data/local/tmp/disable_venus ] || [ -e "$_vtrip" ]; then
+        log_sync "[STEP] qcom-venus skipped (disable_venus or prior trip-guard set)"
         exit 0
     fi
-    sleep 14
+    sleep 16
     if [ -r /vendor/firmware_mnt/image/venus.mdt ] && [ -d /sys/bus/platform/devices/aa00000.video-codec ] && [ ! -d /sys/bus/platform/drivers/qcom-venus/aa00000.video-codec ]; then
         log_sync "[STEP] binding qcom-venus (aa00000.video-codec)"
         mkdir -p /dev/alioth_fw 2>/dev/null || true
@@ -351,7 +408,11 @@ fi
         done
         [ -w /sys/module/firmware_class/parameters/path ] && \
             echo /dev/alioth_fw > /sys/module/firmware_class/parameters/path 2>/dev/null || true
+        touch "$_vtrip" 2>/dev/null || true
+        sync 2>/dev/null || true
         if echo aa00000.video-codec > /sys/bus/platform/drivers/qcom-venus/bind 2>>"$LOG"; then
+            rm -f "$_vtrip" 2>/dev/null || true
+            sync 2>/dev/null || true
             log_sync "[STEP] Rebound qcom-venus (aa00000.video-codec) post-boot"
             for _vdev in /dev/video*; do
                 [ -c "$_vdev" ] || continue
@@ -365,25 +426,35 @@ fi
                 fi
             done
         else
+            rm -f "$_vtrip" 2>/dev/null || true
+            sync 2>/dev/null || true
             echo "WARN: qcom-venus post-boot bind failed" >> "$LOG"
         fi
     fi
 ) &
 
-# Spectra 480 CamX (camera.ko) is gated behind /data/local/tmp/enable_camera_ko because
-# 189174d cam_cci probe causes a hard SoC freeze -> Fastboot reboot on HyperOS 4.
+# Spectra 480 CamX (camera.ko) + PM8150L flash post-boot bring-up with automatic trip-guard:
+# If insmod ever triggers a hard SoC freeze, .camera_ko_tripped remains synced on disk so the
+# next boot automatically skips camera.ko and boots cleanly without bootlooping.
 (
-    if [ ! -e /data/local/tmp/enable_camera_ko ]; then
+    _ctrip="/data/local/tmp/.camera_ko_tripped"
+    if [ -e /data/local/tmp/disable_camera_ko ] || [ -e "$_ctrip" ]; then
         for _csvc in vendor.camera-provider-2-4 vendor.camera-provider-2-7 vendor.camera-provider; do
             if [ -n "$(getprop "init.svc.$_csvc" 2>/dev/null)" ]; then
                 setprop ctl.stop "$_csvc" 2>/dev/null || true
             fi
         done
-        log_sync "[STEP] camera.ko deferred (stopped camera-provider crash-loop; touch /data/local/tmp/enable_camera_ko to test)"
+        log_sync "[STEP] camera.ko skipped (disable_camera_ko or prior trip-guard set)"
         exit 0
     fi
-    sleep 20
-    log_sync "[STEP] loading camera.ko (opt-in)"
+    # Pause camera-provider during early settle so it never races with camera.ko insmod
+    for _csvc in vendor.camera-provider-2-4 vendor.camera-provider-2-7 vendor.camera-provider; do
+        if [ -n "$(getprop "init.svc.$_csvc" 2>/dev/null)" ]; then
+            setprop ctl.stop "$_csvc" 2>/dev/null || true
+        fi
+    done
+    sleep 22
+    log_sync "[STEP] loading camera.ko post-boot (trip-guard armed)"
     if [ ! -r /dev/alioth_fw/CAMERA_ICP.elf ]; then
         mkdir -p /dev/alioth_fw 2>/dev/null || true
         for _icp in /vendor/firmware/CAMERA_ICP.elf /vendor/firmware_mnt/image/CAMERA_ICP.elf /vendor/firmware/CAMERA_ICP_170.elf; do
@@ -399,7 +470,11 @@ fi
         SCRIPT_DIR="${0%/*}"
         for cam_ko in "$SCRIPT_DIR/camera.ko" /data/adb/alioth_ack618_rt/camera.ko /alioth_payload/camera.ko /data/adb/modules/alioth_ack618/camera.ko; do
             if [ -r "$cam_ko" ]; then
-                insmod "$cam_ko" 2>>"$LOG" && echo "service.sh loaded $cam_ko" >> "$LOG"
+                touch "$_ctrip" 2>/dev/null || true
+                sync 2>/dev/null || true
+                insmod "$cam_ko" 2>>"$LOG" && log_sync "[STEP] service.sh loaded $cam_ko"
+                rm -f "$_ctrip" 2>/dev/null || true
+                sync 2>/dev/null || true
                 break
             fi
         done

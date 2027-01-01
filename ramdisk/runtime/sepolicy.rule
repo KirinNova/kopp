@@ -243,3 +243,12 @@ allow theme vendor_turbosched_prop file { read open getattr map }
 allow theme mcd_data_file dir { search getattr open read }
 allow platform_app_36 self udp_socket { ioctl }
 allowxperm platform_app_36 self udp_socket ioctl 0x8927
+
+# 20. v12 Subsystem bring-up Enforcing rules (SLPI Sensors, GNSS/LocService, Camera/Flash)
+allow hal_sensors_default qdsp_device chr_file { open read write ioctl getattr }
+allow hal_sensors_default sysfs lnk_file { read getattr }
+allow vendor_hal_gnss_qti sysfs lnk_file { read getattr }
+allow vendor_hal_gnss_qti qdsp_device chr_file { open read write ioctl getattr }
+allow vendor_locservice sysfs dir { search getattr open read }
+allow vendor_locservice sysfs file { open read getattr }
+allow hal_camera_default sysfs lnk_file { read getattr }
