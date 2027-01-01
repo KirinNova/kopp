@@ -14,6 +14,11 @@ case "$(uname -r)" in
     *) exit 0 ;;
 esac
 
+# Guard: do not bring up GPU/Wi-Fi/Modem or hold USB power/control in offline charger mode
+case "$(cat /proc/cmdline 2>/dev/null)" in
+    *androidboot.mode=charger*) exit 0 ;;
+esac
+
 # Atomic single-run lock per boot (prevents double execution)
 mkdir /dev/.alioth_pfd_lock 2>/dev/null || exit 0
 

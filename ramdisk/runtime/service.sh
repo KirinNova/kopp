@@ -10,6 +10,11 @@ case "$(uname -r)" in
     *) exit 0 ;;
 esac
 
+# Guard: do not bring up GPU/Wi-Fi/Modem or hold USB power/control in offline charger mode
+case "$(cat /proc/cmdline 2>/dev/null)" in
+    *androidboot.mode=charger*) exit 0 ;;
+esac
+
 # Atomic single-run lock per boot (prevents double execution)
 mkdir /dev/.alioth_svc_lock 2>/dev/null || exit 0
 
@@ -68,9 +73,13 @@ log_sync "[STEP] sys.boot_completed=$(getprop sys.boot_completed 2>/dev/null)"
     fi
 ) &
 
-# Bring up ADSP remoteproc in a staggered post-desktop subshell (sleep 8s) with
-# sync'd checkpoints so desktop + ADB stabilize first; cdsp & slpi remain deferred.
+# ADSP remoteproc bring-up is gated behind /data/local/tmp/enable_adsp until
+# post-desktop TZ/XPU stability at 0x8bb00000 is confirmed on device.
 (
+    if [ ! -e /data/local/tmp/enable_adsp ]; then
+        log_sync "[STEP] ADSP deferred (touch /data/local/tmp/enable_adsp to test)"
+        exit 0
+    fi
     sleep 8
     if [ -r /vendor/firmware_mnt/image/adsp.mdt ]; then
         mkdir -p /dev/alioth_fw 2>/dev/null || true
@@ -281,8 +290,13 @@ log_sync "[STEP] sys.boot_completed=$(getprop sys.boot_completed 2>/dev/null)"
     fi
 ) &
 
-# Bring up Venus hardware video codec in an isolated post-desktop subshell (sleep 14s)
+# Venus hardware video codec rebind is gated behind /data/local/tmp/enable_venus
+# until video_mem TZ/XPU & bus-bind stability is confirmed on device.
 (
+    if [ ! -e /data/local/tmp/enable_venus ]; then
+        log_sync "[STEP] qcom-venus deferred (touch /data/local/tmp/enable_venus to test)"
+        exit 0
+    fi
     sleep 14
     if [ -r /vendor/firmware_mnt/image/venus.mdt ] && [ -d /sys/bus/platform/devices/aa00000.video-codec ] && [ ! -d /sys/bus/platform/drivers/qcom-venus/aa00000.video-codec ]; then
         log_sync "[STEP] binding qcom-venus (aa00000.video-codec)"
@@ -316,7 +330,12 @@ log_sync "[STEP] sys.boot_completed=$(getprop sys.boot_completed 2>/dev/null)"
 # 189174d cam_cci probe causes a hard SoC freeze -> Fastboot reboot on HyperOS 4.
 (
     if [ ! -e /data/local/tmp/enable_camera_ko ]; then
-        log_sync "[STEP] camera.ko deferred (touch /data/local/tmp/enable_camera_ko to test)"
+        for _csvc in vendor.camera-provider-2-4 vendor.camera-provider-2-7 vendor.camera-provider; do
+            if [ -n "$(getprop "init.svc.$_csvc" 2>/dev/null)" ]; then
+                setprop ctl.stop "$_csvc" 2>/dev/null || true
+            fi
+        done
+        log_sync "[STEP] camera.ko deferred (stopped camera-provider crash-loop; touch /data/local/tmp/enable_camera_ko to test)"
         exit 0
     fi
     sleep 20

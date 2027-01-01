@@ -97,6 +97,7 @@ enum pm8150b_jeita_zone {
 #define SMB5_USBIN_AICL_OPTIONS_CFG		0x1380
 #define SMB5_USBIN_AICL_EN_BIT			BIT(2)
 #define SMB5_USBIN_AICL_RERUN_EN_BIT		BIT(4)
+#define SMB5_USBIN_SUSPEND_ON_COLLAPSE_BIT	BIT(7)
 
 #define SMB5_MISC_WD_CFG			0x1651
 #define SMB5_WD_CFG_DISABLE_MASK		(BIT(7) | BIT(6) | BIT(1))
@@ -126,6 +127,8 @@ struct pm8150b_batt {
 	struct gpio_desc *vbus_dis_gpio;
 	struct gpio_desc *wpc_det_gpio;
 	struct delayed_work poll_work;
+	bool charger_mode;
+	bool apsd_rerun_done;
 	bool usb_awake;
 	bool last_online;
 	bool last_wls_online;
@@ -300,19 +303,33 @@ static int pm8150b_batt_get_status(struct pm8150b_batt *b)
 	case SMB5_CHGR_INHIBIT:
 		return POWER_SUPPLY_STATUS_NOT_CHARGING;
 	default:
-		return POWER_SUPPLY_STATUS_DISCHARGING;
+		return READ_ONCE(b->input_suspend) ?
+		       POWER_SUPPLY_STATUS_DISCHARGING :
+		       POWER_SUPPLY_STATUS_NOT_CHARGING;
 	}
 }
 
 static int pm8150b_read_soc(struct pm8150b_batt *b, int *soc_out)
 {
 	unsigned int u8val = 0;
-	int ret, pct;
+	u16 vbatt_raw = 0;
+	int ret, pct, vbatt_uv;
 
 	ret = regmap_read(b->regmap, FG_BATT_SOC_MONOTONIC_SOC, &u8val);
 	if (ret)
 		return ret;
 	pct = DIV_ROUND_CLOSEST(u8val * 100, 255);
+	if (pct == 0 && !pm8150b_read_u16(b->regmap, FG_BATT_INFO_VBATT_LSB, &vbatt_raw)) {
+		/*
+		 * Match stock qpnp-fg-gen4 shutdown-delay / cutoff-voltage (3400mV):
+		 * never report 0% while Vbatt is above cutoff or actively on USBIN
+		 * above 3300mV, preventing premature low-battery shutdown loops.
+		 */
+		vbatt_uv = (int)(((u64)vbatt_raw * 122070ULL) / 1000ULL);
+		if (vbatt_uv >= 3400000 ||
+		    (pm8150b_usbin_present(b) && !pm8150b_otg_active(b) && vbatt_uv >= 3300000))
+			pct = 1;
+	}
 	*soc_out = min(pct, 100);
 	return 0;
 }
@@ -419,10 +436,10 @@ static enum power_supply_usb_type pm8150b_get_usb_type(struct pm8150b_batt *b)
 
 	if (regmap_read(b->regmap, SMB5_USBIN_APSD_STATUS, &apsd_sts) ||
 	    !(apsd_sts & SMB5_APSD_DTC_STATUS_DONE_BIT))
-		return POWER_SUPPLY_USB_TYPE_SDP;
+		return POWER_SUPPLY_USB_TYPE_UNKNOWN;
 
 	if (regmap_read(b->regmap, SMB5_USBIN_APSD_RESULT_STATUS, &apsd_res))
-		return POWER_SUPPLY_USB_TYPE_SDP;
+		return POWER_SUPPLY_USB_TYPE_UNKNOWN;
 
 	if (apsd_res & SMB5_APSD_DCP_BIT)
 		return POWER_SUPPLY_USB_TYPE_DCP;
@@ -430,7 +447,9 @@ static enum power_supply_usb_type pm8150b_get_usb_type(struct pm8150b_batt *b)
 		return POWER_SUPPLY_USB_TYPE_CDP;
 	if (apsd_res & (SMB5_APSD_OCP_BIT | SMB5_APSD_FLOAT_BIT))
 		return POWER_SUPPLY_USB_TYPE_DCP;
-	return POWER_SUPPLY_USB_TYPE_SDP;
+	if (apsd_res & SMB5_APSD_SDP_BIT)
+		return POWER_SUPPLY_USB_TYPE_SDP;
+	return POWER_SUPPLY_USB_TYPE_UNKNOWN;
 }
 
 static void pm8150b_query_tcpm(struct pm8150b_batt *b, bool *pd_active,
@@ -526,6 +545,17 @@ static void pm8150b_configure_charger(struct pm8150b_batt *b)
 			b->voltage_max_uv = pd_uv ?: 9000000;
 			/* Disable HVDCP during USB PD while keeping BC1.2 detection */
 			opt1_val = SMB5_BC1P2_SRC_DETECT_BIT;
+		} else if (pd_ua >= 1500000) {
+			/*
+			 * Non-PD Type-C 1.5A / 3.0A source (hardware CC Rp pull-up):
+			 * honor Type-C current advertisement regardless of BC1.2 APSD
+			 * so Type-C wall adapters and high-power USB-C ports never
+			 * collapse to 500mA during low-battery boot.
+			 */
+			target_icl_ua = clamp(pd_ua, 1500000, 3000000);
+			target_fcc_ua = 3000000;
+			b->voltage_max_uv = 5000000;
+			opt1_val = SMB5_BC1P2_SRC_DETECT_BIT;
 		} else if (usb_type == POWER_SUPPLY_USB_TYPE_DCP) {
 			/* Dedicated wall charger (D+/D- shorted, no USB data): HVDCP safe */
 			target_icl_ua = 3000000; /* 3.0A max (AICL auto-scales to adapter) */
@@ -544,17 +574,27 @@ static void pm8150b_configure_charger(struct pm8150b_batt *b)
 			target_fcc_ua = 1500000;
 			b->voltage_max_uv = 5000000;
 			opt1_val = SMB5_BC1P2_SRC_DETECT_BIT;
-		} else if (pd_ua >= 1500000 && usb_type != POWER_SUPPLY_USB_TYPE_SDP) {
-			/* Non-PD Type-C 1.5A / 3.0A wall adapter */
-			target_icl_ua = clamp(pd_ua, 1500000, 3000000);
-			target_fcc_ua = 3000000;
+		} else if (usb_type == POWER_SUPPLY_USB_TYPE_UNKNOWN) {
+			/*
+			 * APSD still running or non-BC1.2 Type-C charger before PD
+			 * negotiation completes: rerun APSD once and hold a safe
+			 * 1.5A AICL-protected floor instead of slashing XBL's boot
+			 * current down to 500mA and starving low-battery boot.
+			 */
+			if (!b->apsd_rerun_done) {
+				regmap_write(b->regmap, SMB5_USBIN_CMD_APSD,
+					     SMB5_CMD_APSD_RERUN_BIT);
+				b->apsd_rerun_done = true;
+			}
+			target_icl_ua = 1500000;
+			target_fcc_ua = 1500000;
 			b->voltage_max_uv = 5000000;
 			opt1_val = SMB5_BC1P2_SRC_DETECT_BIT;
 		} else {
 			/*
-			 * USB SDP (standard PC host port): keep strict 500mA limit
-			 * and HVDCP disabled so PC USB port overcurrent / VBUS droop
-			 * never drops ADB.
+			 * Confirmed BC1.2 USB SDP (standard PC host port): keep
+			 * strict 500mA limit and HVDCP disabled so PC USB port
+			 * overcurrent / VBUS droop never drops ADB.
 			 */
 			target_icl_ua = 500000;
 			target_fcc_ua = 500000;
@@ -570,8 +610,13 @@ static void pm8150b_configure_charger(struct pm8150b_batt *b)
 			   SMB5_BC1P2_SRC_DETECT_BIT,
 			   opt1_val);
 
-	/* Enable hardware AICL so input current never collapses weak adapters */
+	/*
+	 * Enable hardware AICL and disable SUSPEND_ON_COLLAPSE (matching stock
+	 * alioth dtbo qcom,disable-suspend-on-collapse) so low-battery boot
+	 * current spikes throttle via AICL instead of cutting off USBIN.
+	 */
 	regmap_update_bits(b->regmap, SMB5_USBIN_AICL_OPTIONS_CFG,
+			   SMB5_USBIN_SUSPEND_ON_COLLAPSE_BIT |
 			   SMB5_USBIN_AICL_EN_BIT | SMB5_USBIN_AICL_RERUN_EN_BIT,
 			   SMB5_USBIN_AICL_EN_BIT | SMB5_USBIN_AICL_RERUN_EN_BIT);
 
@@ -1050,8 +1095,10 @@ static void pm8150b_update_usb_wakeup(struct pm8150b_batt *b,
 		regmap_read(b->regmap, SMB5_DCDC_ICL_STATUS, &icl_sts);
 
 		if (icl_sts == 0 &&
-		    pm8150b_batt_get_status(b) == POWER_SUPPLY_STATUS_CHARGING &&
-		    time_after_eq(jiffies, b->last_icl_retry + 10 * HZ)) {
+		    !READ_ONCE(b->input_suspend) &&
+		    b->jeita_zone != JEITA_COLD_CUTOFF &&
+		    b->jeita_zone != JEITA_HOT_CUTOFF &&
+		    time_after_eq(jiffies, b->last_icl_retry + 5 * HZ)) {
 			icl_needs_retry = true;
 			b->last_icl_retry = jiffies;
 		}
@@ -1075,6 +1122,7 @@ static void pm8150b_update_usb_wakeup(struct pm8150b_batt *b,
 		if (++b->offline_debounce >= 3) {
 			b->last_online = false;
 			b->offline_debounce = 0;
+			b->apsd_rerun_done = false;
 			b->last_usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 			b->last_pd_active = false;
 			b->last_pd_uv = 0;
@@ -1085,10 +1133,22 @@ static void pm8150b_update_usb_wakeup(struct pm8150b_batt *b,
 		}
 	}
 
-	if (b->last_online && !b->usb_awake) {
-		pm_stay_awake(b->dev);
-		b->usb_awake = true;
-	} else if (!b->last_online && b->usb_awake) {
+	/*
+	 * Only hold a USB wakelock for active PC host ports (SDP/CDP) during
+	 * normal Android boots so ADB stays up. Release it in offline charger
+	 * mode (androidboot.mode=charger) and on wall chargers (PD/DCP/Type-C)
+	 * so the CPU can deep-sleep (ro.charger.enable_suspend=1) and charge
+	 * cleanly from low battery.
+	 */
+	if (!b->charger_mode && b->last_online && !wls_online &&
+	    !b->last_pd_active &&
+	    (b->last_usb_type == POWER_SUPPLY_USB_TYPE_SDP ||
+	     b->last_usb_type == POWER_SUPPLY_USB_TYPE_CDP)) {
+		if (!b->usb_awake) {
+			pm_stay_awake(b->dev);
+			b->usb_awake = true;
+		}
+	} else if (b->usb_awake) {
 		pm_relax(b->dev);
 		b->usb_awake = false;
 	}
@@ -1129,6 +1189,7 @@ static int pm8150b_batt_probe(struct platform_device *pdev)
 {
 	struct power_supply_config psy_cfg = {};
 	struct pm8150b_batt *b;
+	const char *bootargs = NULL;
 	unsigned int soc = 0;
 	u16 vbatt = 0;
 
@@ -1144,6 +1205,9 @@ static int pm8150b_batt_probe(struct platform_device *pdev)
 	b->fv_uv = SMB5_FV_NORMAL_UV;
 	b->bms_authentic = 1;
 	b->last_batt_notify = jiffies;
+	if (of_chosen && !of_property_read_string(of_chosen, "bootargs", &bootargs) &&
+	    bootargs && strstr(bootargs, "androidboot.mode=charger"))
+		b->charger_mode = true;
 	b->regmap = dev_get_regmap(pdev->dev.parent, NULL);
 	if (!b->regmap)
 		return dev_err_probe(&pdev->dev, -ENODEV, "no parent SPMI regmap\n");
@@ -1184,6 +1248,10 @@ static int pm8150b_batt_probe(struct platform_device *pdev)
 			   SMB5_WD_CFG_DISABLE_MASK, 0);
 	regmap_update_bits(b->regmap, SMB5_USBIN_OPTIONS_2_CFG,
 			   SMB5_FLOAT_DIS_CHGING_BIT | SMB5_SUSPEND_FLOAT_BIT, 0);
+	regmap_update_bits(b->regmap, SMB5_USBIN_AICL_OPTIONS_CFG,
+			   SMB5_USBIN_SUSPEND_ON_COLLAPSE_BIT |
+			   SMB5_USBIN_AICL_EN_BIT | SMB5_USBIN_AICL_RERUN_EN_BIT,
+			   SMB5_USBIN_AICL_EN_BIT | SMB5_USBIN_AICL_RERUN_EN_BIT);
 	regmap_update_bits(b->regmap, SMB5_CHGR_CHARGING_ENABLE_CMD,
 			   SMB5_CHARGING_ENABLE_CMD_BIT,
 			   SMB5_CHARGING_ENABLE_CMD_BIT);

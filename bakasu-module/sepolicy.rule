@@ -212,3 +212,10 @@ allow hal_ir_default device chr_file { open read write ioctl getattr }
 allow mediacodec video_device chr_file { open read write ioctl map getattr }
 allow nfc mcd_data_file file { read open getattr }
 allow priv_app mcd_data_file file { read open getattr }
+
+# 18. Real-device HyperOS 4 Enforcing AVC fixes (MiPowerHal, Camera debug prop, Location app)
+allow platform_app default_android_service service_manager { find }
+allow hal_camera_default persist_debug_prop file { read open getattr map }
+allow vendor_location_app mcd_data_file file { read open getattr }
+allow vendor_location_app vendor_turbosched_prop file { read open getattr map }
+allow hal_micharge_default sysfs_batteryinfo file { getattr open read }

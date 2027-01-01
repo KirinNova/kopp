@@ -759,8 +759,40 @@ static void load_alioth_kgsl(void)
 		kmsg_log("finit_module(/msm_kgsl.ko) failed rc=%ld errno=%d", rc, err);
 }
 
+static int is_charger_boot_mode(void)
+{
+	char buf[4096];
+	int mounted = 0;
+	int fd = open("/proc/cmdline", O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		mkdir("/proc", 0555);
+		if (mount("proc", "/proc", "proc", 0, NULL) == 0) {
+			mounted = 1;
+			fd = open("/proc/cmdline", O_RDONLY | O_CLOEXEC);
+		}
+	}
+	int charger = 0;
+	if (fd >= 0) {
+		ssize_t n = read(fd, buf, sizeof(buf) - 1);
+		close(fd);
+		if (n > 0) {
+			buf[n] = '\0';
+			if (strstr(buf, "androidboot.mode=charger") != NULL)
+				charger = 1;
+		}
+	}
+	if (mounted)
+		umount("/proc");
+	return charger;
+}
+
 int main(int argc, char **argv)
 {
+	if (is_charger_boot_mode()) {
+		kmsg_log("androidboot.mode=charger detected: skipping kgsl & stage_worker");
+		goto exec_init;
+	}
+
 	load_alioth_kgsl();
 	int pipefd[2];
 	if (pipe(pipefd) != 0) {
@@ -787,12 +819,15 @@ int main(int argc, char **argv)
 		}
 	}
 
-	char **new_argv = calloc((size_t)argc + 1, sizeof(char *));
+exec_init:
+	{
+		char **new_argv = calloc((size_t)argc + 1, sizeof(char *));
 	if (new_argv) {
 		new_argv[0] = "/init";
 		for (int i = 1; i < argc; i++)
 			new_argv[i] = argv[i];
 		execv("/init.stock", new_argv);
+	}
 	}
 	execv("/init.stock", argv);
 	_exit(127);
