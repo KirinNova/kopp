@@ -220,3 +220,7 @@ allow vendor_location_app mcd_data_file file { read open getattr }
 allow vendor_location_app vendor_turbosched_prop file { read open getattr map }
 allow hal_micharge_default sysfs_batteryinfo file { getattr open read }
 allow vendor_qmipriod sysfs file { read open getattr }
+allow vendor_qmipriod sysfs dir { read open search getattr }
+allow vendor_qmipriod sysfs lnk_file { read getattr }
+allow rild default_prop file { read open getattr map }
+allow rild vendor_pd_locater_dbg_prop file { read open getattr map }

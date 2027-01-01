@@ -39,6 +39,14 @@ done
 
 log_sync "[STEP] sys.boot_completed=$(getprop sys.boot_completed 2>/dev/null)"
 
+# Stop FastRPC adsprpcd daemons when ADSP FastRPC is disabled in DTS
+# (prevents 25ms restart loop, CPU burn, and 23 MB logcat ring-buffer flooding)
+for _asvc in vendor.adsprpcd vendor.adsprpcd_audiopd; do
+    if [ -n "$(getprop "init.svc.$_asvc" 2>/dev/null)" ]; then
+        setprop ctl.stop "$_asvc" 2>/dev/null || true
+    fi
+done
+
 # Post-boot MGLRU, uclamp, FastRPC symlinks, and CS35L41 speaker mixer init
 [ -w /sys/kernel/mm/lru_gen/enabled ] && echo y > /sys/kernel/mm/lru_gen/enabled 2>/dev/null || true
 [ -w /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive ] && echo 1 > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true
@@ -75,31 +83,56 @@ log_sync "[STEP] sys.boot_completed=$(getprop sys.boot_completed 2>/dev/null)"
 
 # Start ADSP remoteproc after /vendor/firmware_mnt is mounted (using stock
 # adsp@8bb00000 PIL layout). Create /data/local/tmp/disable_adsp to opt out.
+# Retries handle transient TZ PIL -22 contention during early QSEECOM TA loads.
 (
     if [ -e /data/local/tmp/disable_adsp ]; then
         log_sync "[STEP] ADSP skipped (/data/local/tmp/disable_adsp present)"
         exit 0
     fi
-    sleep 8
-    if [ -r /vendor/firmware_mnt/image/adsp.mdt ]; then
-        mkdir -p /dev/alioth_fw 2>/dev/null || true
-        for _afw in /vendor/firmware_mnt/image/adsp.mdt /vendor/firmware_mnt/image/adsp.b*; do
-            [ -r "$_afw" ] || continue
-            ln -sf "$_afw" "/dev/alioth_fw/$(basename "$_afw")" 2>/dev/null || true
-        done
-        [ -w /sys/module/firmware_class/parameters/path ] && \
-            echo /dev/alioth_fw > /sys/module/firmware_class/parameters/path 2>/dev/null || true
-    fi
+    sleep 12
+    ADSP_ONLINE=0
     for rp in /sys/class/remoteproc/remoteproc*; do
         [ -r "$rp/name" ] || continue
         if [ "$(cat "$rp/name" 2>/dev/null)" = "adsp" ]; then
-            if [ "$(cat "$rp/state" 2>/dev/null)" = "offline" ]; then
-                log_sync "[STEP] starting ADSP remoteproc ($rp)"
+            for _try in 1 2 3 4 5 6 7 8; do
+                if [ "$(cat "$rp/state" 2>/dev/null)" = "running" ]; then
+                    ADSP_ONLINE=1
+                    break
+                fi
+                if [ -r /vendor/firmware_mnt/image/adsp.mdt ]; then
+                    mkdir -p /dev/alioth_fw 2>/dev/null || true
+                    for _afw in /vendor/firmware_mnt/image/adsp.mdt /vendor/firmware_mnt/image/adsp.b*; do
+                        [ -r "$_afw" ] || continue
+                        ln -sf "$_afw" "/dev/alioth_fw/$(basename "$_afw")" 2>/dev/null || true
+                    done
+                    [ -w /sys/module/firmware_class/parameters/path ] && \
+                        echo /dev/alioth_fw > /sys/module/firmware_class/parameters/path 2>/dev/null || true
+                fi
+                log_sync "[STEP] starting ADSP remoteproc ($rp) try=$_try"
                 echo start > "$rp/state" 2>>"$LOG" || true
-                log_sync "[STEP] ADSP remoteproc ($rp) state=$(cat "$rp/state" 2>/dev/null)"
-                for _a in 1 2 3 4 5 6 7 8; do
+                _st=$(cat "$rp/state" 2>/dev/null)
+                log_sync "[STEP] ADSP remoteproc ($rp) try=$_try state=$_st"
+                if [ "$_st" = "running" ]; then
+                    ADSP_ONLINE=1
+                    break
+                fi
+                sleep 3
+            done
+            if [ "$ADSP_ONLINE" -eq 1 ]; then
+                for _a in 1 2 3 4 5 6 7 8 9 10 11 12; do
                     if grep -q '[0-9]' /proc/asound/cards 2>/dev/null; then
                         log_sync "Soundcard online after ADSP boot: $(cat /proc/asound/cards 2>/dev/null | tr '\n' ' ')"
+                        if command -v tinymix >/dev/null 2>&1; then
+                            tinymix 'TERT_TDM_RX_0 Audio Mixer MultiMedia1' 1 2>>"$LOG" || true
+                            tinymix 'DSP1 Preload Switch' 1 2>>"$LOG" || true
+                            tinymix 'RCV DSP1 Preload Switch' 1 2>>"$LOG" || true
+                            tinymix 'PCM Source' 'DSP' 2>>"$LOG" || true
+                            tinymix 'RCV PCM Source' 'DSP' 2>>"$LOG" || true
+                            tinymix 'Digital PCM Volume' 817 2>>"$LOG" || true
+                            tinymix 'RCV Digital PCM Volume' 817 2>>"$LOG" || true
+                            tinymix 'AMP PCM Gain' 18 2>>"$LOG" || true
+                            tinymix 'RCV AMP PCM Gain' 18 2>>"$LOG" || true
+                        fi
                         setprop ctl.restart vendor.audio-hal 2>/dev/null || true
                         setprop ctl.restart audioserver 2>/dev/null || true
                         break
@@ -117,17 +150,6 @@ log_sync "[STEP] sys.boot_completed=$(getprop sys.boot_completed 2>/dev/null)"
         chmod 0666 "/dev/$dev" 2>/dev/null || true
         chcon u:object_r:qdsp_device:s0 "/dev/$dev" 2>/dev/null || true
     done
-
-    if command -v tinymix >/dev/null 2>&1; then
-        tinymix 'LCV DSP1 Preload Switch' 1 2>>"$LOG" || true
-        tinymix 'RCV DSP1 Preload Switch' 1 2>>"$LOG" || true
-        tinymix 'LCV PCM Source' 'DSP' 2>>"$LOG" || true
-        tinymix 'RCV PCM Source' 'DSP' 2>>"$LOG" || true
-        tinymix 'LCV Digital PCM Volume' 817 2>>"$LOG" || true
-        tinymix 'RCV Digital PCM Volume' 817 2>>"$LOG" || true
-        tinymix 'LCV Analog PCM Volume' 12 2>>"$LOG" || true
-        tinymix 'RCV Analog PCM Volume' 12 2>>"$LOG" || true
-    fi
 ) &
 
 # Bring up SDX55M 5G modem Mission Mode (AMSS) in background after ADSP is online
@@ -274,7 +296,8 @@ log_sync "[STEP] sys.boot_completed=$(getprop sys.boot_completed 2>/dev/null)"
 
             # Restart vendor radio/QMI/IMS daemons so libmdmdetect + qcrild + imsdatadaemon re-probe ONLINE SDX55M
             # (omit vendor.dataqti which requires /dev/ipa and crash-loops on mainline)
-            for _svc in vendor.pd_mapper vendor.per_mgr vendor.netmgrd vendor.port-bridge \
+            for _svc in vendor.pd_mapper vendor.per_mgr vendor.tftp_server vendor.qmipriod \
+                        vendor.netmgrd vendor.port-bridge \
                         vendor.qcrild vendor.qcrild2 vendor.ril-daemon \
                         vendor.imsqmidaemon vendor.imsdatadaemon vendor.ims_rtp_daemon; do
                 if [ -n "$(getprop "init.svc.$_svc" 2>/dev/null)" ]; then
