@@ -76,6 +76,22 @@ set_ro_prop persist.vendor.radio.hw_mbn_update 0
 set_ro_prop persist.vendor.radio.sw_mbn_update 0
 set_ro_prop persist.radio.modem_mbn_check 0
 
+# App Store / PackageInstaller compatibility:
+# If running kernel lacks /sys/fs/incremental-fs (e.g. pre-v11 CI build), disable ro.incremental.enable
+# so PackageManagerService & com.xiaomi.market fall back to standard APK installation cleanly.
+if [ ! -d /sys/fs/incremental-fs ]; then
+    set_ro_prop ro.incremental.enable 0
+fi
+mkdir -p /data/apk-tmp 2>/dev/null || true
+chown system:system /data/apk-tmp 2>/dev/null || true
+chmod 0775 /data/apk-tmp 2>/dev/null || true
+
+# Restore FPC side fingerprint vendor property if poisoned to "none" on earlier boot
+if [ "$(getprop ro.hardware.fp.vendor 2>/dev/null)" = "fpc" ] && [ "$(getprop persist.vendor.sys.fp.vendor 2>/dev/null)" = "none" ]; then
+    setprop persist.vendor.sys.fp.vendor fpc 2>>"$LOG" || true
+    echo "Restored persist.vendor.sys.fp.vendor=fpc (was none)" >> "$LOG"
+fi
+
 # Keep DWC3 USB controller & QCOM glue out of runtime suspend so ADB/USB never drops on idle
 for udev in /sys/bus/platform/devices/a6f8800.usb /sys/bus/platform/devices/a600000.dwc3 /sys/bus/platform/devices/88e3000.phy; do
     [ -w "$udev/power/control" ] && echo on > "$udev/power/control" 2>/dev/null || true
@@ -333,6 +349,9 @@ done
 # Keep PCIe root/endpoint devices (QCA6390 + SDX55M) out of runtime suspend
 for pdev in /sys/bus/pci/devices/*; do
     [ -w "$pdev/power/control" ] && echo on > "$pdev/power/control" 2>/dev/null || true
+    for _aspm in l0s_aspm l1_aspm l1_1_aspm l1_2_aspm l1_1_pcipm l1_2_pcipm; do
+        [ -w "$pdev/link/$_aspm" ] && echo 0 > "$pdev/link/$_aspm" 2>/dev/null || true
+    done
 done
 
 # Set /dev/lirc0 permissions for ir-bridge (uid=1000, hal_ir_default)

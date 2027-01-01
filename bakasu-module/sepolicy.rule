@@ -224,3 +224,22 @@ allow vendor_qmipriod sysfs dir { read open search getattr }
 allow vendor_qmipriod sysfs lnk_file { read getattr }
 allow rild default_prop file { read open getattr map }
 allow rild vendor_pd_locater_dbg_prop file { read open getattr map }
+
+# 19. CI #85 Real-Hardware Enforcing AVC fixes (Audio recovery, Perf HAL, Bluetooth TCM, Mediaserver, Fingerprint, Downloads)
+allow vendor_hal_perf_default system_server file { open read getattr }
+allow vendor_hal_perf_default sysfs file { write }
+allow bluetooth vendor_dpmtcm_socket sock_file { write }
+allow mediaserver vendor_default_prop file { read open getattr map }
+allow mediaserver vendor_display_prop file { read open getattr map }
+allow mediaserver vendor_frc_prop file { read open getattr map }
+allow mediaserver vendor_mm_mi_prop file { read open getattr map }
+allow mediaserver default_android_service service_manager { find }
+allow system_server hal_audio_default process { sigkill }
+allow hal_fingerprint_default tee_device chr_file { open read write ioctl getattr }
+allow hal_fingerprint_default sysfs lnk_file { read getattr }
+allow mediaprovider vendor_turbosched_prop file { read open getattr map }
+allow mediaprovider mcd_data_file file { read open getattr }
+allow theme vendor_turbosched_prop file { read open getattr map }
+allow theme mcd_data_file dir { search getattr open read }
+allow platform_app_36 self udp_socket { ioctl }
+allowxperm platform_app_36 self udp_socket ioctl 0x8927

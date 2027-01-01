@@ -39,13 +39,28 @@ done
 
 log_sync "[STEP] sys.boot_completed=$(getprop sys.boot_completed 2>/dev/null)"
 
-# Stop FastRPC adsprpcd daemons when ADSP FastRPC is disabled in DTS
-# (prevents 25ms restart loop, CPU burn, and 23 MB logcat ring-buffer flooding)
-for _asvc in vendor.adsprpcd vendor.adsprpcd_audiopd; do
+# Stop FastRPC spammers & downstream-only crash-looping daemons on mainline ACK 6.18
+# Prevents 25ms restart loops (sscrpcd/cdsprpcd/adsprpcd), QSEECOM featenabler churn,
+# /dev/ipa & millet netlink crash loops, CPU burn, and logcat/dmesg ring-buffer flooding.
+for _asvc in vendor.adsprpcd vendor.adsprpcd_audiopd vendor.cdsprpcd              vendor.msm_irqbalance feature_enabler_client citsensor-hal-1-1              millet_monitor vendor.dataqti mi_ric_run; do
     if [ -n "$(getprop "init.svc.$_asvc" 2>/dev/null)" ]; then
         setprop ctl.stop "$_asvc" 2>/dev/null || true
     fi
 done
+if [ ! -c /dev/sdsprpc-smd ] && [ ! -c /dev/adsprpc-smd ]; then
+    if [ -n "$(getprop init.svc.vendor.sensors 2>/dev/null)" ]; then
+        setprop ctl.stop vendor.sensors 2>/dev/null || true
+    fi
+fi
+
+# Restore FPC side fingerprint vendor property & restart vendor.fps_hal if needed
+if [ "$(getprop ro.hardware.fp.vendor 2>/dev/null)" = "fpc" ]; then
+    if [ "$(getprop persist.vendor.sys.fp.vendor 2>/dev/null)" != "fpc" ]; then
+        setprop persist.vendor.sys.fp.vendor fpc 2>/dev/null || true
+        log_sync "[STEP] Restored persist.vendor.sys.fp.vendor=fpc; restarting vendor.fps_hal"
+        setprop ctl.restart vendor.fps_hal 2>/dev/null || true
+    fi
+fi
 
 # Post-boot MGLRU, uclamp, FastRPC symlinks, and CS35L41 speaker mixer init
 [ -w /sys/kernel/mm/lru_gen/enabled ] && echo y > /sys/kernel/mm/lru_gen/enabled 2>/dev/null || true
@@ -124,17 +139,19 @@ done
                         log_sync "Soundcard online after ADSP boot: $(cat /proc/asound/cards 2>/dev/null | tr '\n' ' ')"
                         if command -v tinymix >/dev/null 2>&1; then
                             tinymix 'TERT_TDM_RX_0 Audio Mixer MultiMedia1' 1 2>>"$LOG" || true
-                            tinymix 'DSP1 Preload Switch' 1 2>>"$LOG" || true
-                            tinymix 'RCV DSP1 Preload Switch' 1 2>>"$LOG" || true
-                            tinymix 'PCM Source' 'DSP' 2>>"$LOG" || true
-                            tinymix 'RCV PCM Source' 'DSP' 2>>"$LOG" || true
+                            tinymix 'PCM Source' 'ASP' 2>>"$LOG" || true
+                            tinymix 'RCV PCM Source' 'ASP' 2>>"$LOG" || true
                             tinymix 'Digital PCM Volume' 817 2>>"$LOG" || true
                             tinymix 'RCV Digital PCM Volume' 817 2>>"$LOG" || true
-                            tinymix 'AMP PCM Gain' 18 2>>"$LOG" || true
-                            tinymix 'RCV AMP PCM Gain' 18 2>>"$LOG" || true
+                            tinymix 'Analog PCM Volume' 17 2>>"$LOG" || true
+                            tinymix 'RCV Analog PCM Volume' 17 2>>"$LOG" || true
                         fi
+                        # Restart vendor.audio-hal BEFORE audioserver with a 2s settle window
+                        # so AudioPolicyService binds cleanly without -19 NO_INIT or FD leak
+                        setprop ctl.stop audioserver 2>/dev/null || true
                         setprop ctl.restart vendor.audio-hal 2>/dev/null || true
-                        setprop ctl.restart audioserver 2>/dev/null || true
+                        sleep 2
+                        setprop ctl.start audioserver 2>/dev/null || true
                         break
                     fi
                     sleep 1
@@ -289,9 +306,13 @@ done
                 chmod 0660 /dev/esoc-0 2>/dev/null || true
             fi
 
-            # Re-assert PCIe devices awake (D0/M0) after SDX55M enters Mission Mode
+            # Re-assert PCIe devices awake (D0/M0) and disable ASPM/L1SS after SDX55M enters Mission Mode
+            # Prevents PCIe L1.1/L1.2 link-exit timeout -> MHI SYS_ERR -> subsys0=OFFLINE
             for _pdev in /sys/bus/pci/devices/*; do
                 [ -w "$_pdev/power/control" ] && echo on > "$_pdev/power/control" 2>/dev/null || true
+                for _aspm in l0s_aspm l1_aspm l1_1_aspm l1_2_aspm l1_1_pcipm l1_2_pcipm; do
+                    [ -w "$_pdev/link/$_aspm" ] && echo 0 > "$_pdev/link/$_aspm" 2>/dev/null || true
+                done
             done
 
             # Restart vendor radio/QMI/IMS daemons so libmdmdetect + qcrild + imsdatadaemon re-probe ONLINE SDX55M
