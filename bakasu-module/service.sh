@@ -73,11 +73,11 @@ log_sync "[STEP] sys.boot_completed=$(getprop sys.boot_completed 2>/dev/null)"
     fi
 ) &
 
-# ADSP remoteproc bring-up is gated behind /data/local/tmp/enable_adsp until
-# post-desktop TZ/XPU stability at 0x8bb00000 is confirmed on device.
+# Start ADSP remoteproc after /vendor/firmware_mnt is mounted (using stock
+# adsp@8bb00000 PIL layout). Create /data/local/tmp/disable_adsp to opt out.
 (
-    if [ ! -e /data/local/tmp/enable_adsp ]; then
-        log_sync "[STEP] ADSP deferred (touch /data/local/tmp/enable_adsp to test)"
+    if [ -e /data/local/tmp/disable_adsp ]; then
+        log_sync "[STEP] ADSP skipped (/data/local/tmp/disable_adsp present)"
         exit 0
     fi
     sleep 8

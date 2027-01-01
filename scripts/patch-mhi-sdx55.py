@@ -152,8 +152,15 @@ old_d3 = "\tpci_set_power_state(pdev, PCI_D3hot);"
 if "pci_d3cold_disable(pdev);" not in s:
     old_probe = "\tpci_set_master(pdev);"
     if old_probe in s:
-        s = s.replace(old_probe, old_probe + "\n\tpci_d3cold_disable(pdev);", 1)
-        print("Added pci_d3cold_disable(pdev) in mhi_pci_probe")
+        s = s.replace(
+            old_probe,
+            old_probe
+            + "\n\tpci_d3cold_disable(pdev);"
+            + "\n\tif (pdev->vendor == PCI_VENDOR_ID_QCOM && pdev->device == 0x0306)"
+            + "\n\t\tpci_disable_link_state(pdev, PCIE_LINK_STATE_ALL);",
+            1,
+        )
+        print("Added pci_d3cold_disable + ASPM disable for SDX55M in mhi_pci_probe")
 
 old_dis = "\tpci_disable_device(pdev);"
 new_dis = "\tif (pci_is_enabled(pdev))\n\t\tpci_disable_device(pdev);"
