@@ -219,3 +219,4 @@ allow hal_camera_default persist_debug_prop file { read open getattr map }
 allow vendor_location_app mcd_data_file file { read open getattr }
 allow vendor_location_app vendor_turbosched_prop file { read open getattr map }
 allow hal_micharge_default sysfs_batteryinfo file { getattr open read }
+allow vendor_qmipriod sysfs file { read open getattr }

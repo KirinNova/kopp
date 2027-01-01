@@ -399,6 +399,12 @@
 	status = "okay";
 
 	glink-edge {
+		/* Disable ADSP FastRPC: HyperOS 4 adsprpcd triggers compute-cb@4 SMMU/XPU
+		 * watchdog reset the instant ADSP comes online; audio uses APR, not FastRPC. */
+		fastrpc {
+			status = "disabled";
+		};
+
 		apr {
 			service@3 {
 				iommus = <&apps_smmu 0x1801 0x0>;
