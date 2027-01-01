@@ -263,6 +263,11 @@ stage_fw_link "$FW_STAGE/qcom/vpu-1.0/venus.mbn" \
     /vendor/firmware/venus.mbn \
     /vendor/firmware_mnt/image/qcom/vpu-1.0/venus.mbn || true
 
+for _vfw in /vendor/firmware_mnt/image/venus.mdt /vendor/firmware_mnt/image/venus.b*; do
+    [ -r "$_vfw" ] || continue
+    ln -sf "$_vfw" "$FW_STAGE/$(basename "$_vfw")" 2>/dev/null || true
+done
+
 stage_fw_link "$FW_STAGE/aw8697_haptic.bin" \
     /vendor/firmware/aw8697_haptic.bin \
     /vendor/firmware_mnt/image/aw8697_haptic.bin || true
@@ -383,3 +388,4 @@ fi
 
 
 echo "=== alioth_ack618 runtime post-fs-data done ===" >> "$LOG"
+sync 2>/dev/null || true

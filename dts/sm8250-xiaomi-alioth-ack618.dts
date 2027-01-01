@@ -1638,8 +1638,10 @@
 	};
 };
 
+/* Deferred until stock HyperOS 4 dtbo PIL addresses are verified so neither
+ * kernel auto_boot nor userspace can touch unverified TZ/XPU regions. */
 &slpi {
-	status = "okay";
+	status = "disabled";
 	firmware-name = "slpi.mdt";
 
 	glink-edge {
@@ -1652,7 +1654,7 @@
 };
 
 &cdsp {
-	status = "okay";
+	status = "disabled";
 	firmware-name = "cdsp.mdt";
 };
 

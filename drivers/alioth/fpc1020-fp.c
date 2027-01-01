@@ -440,8 +440,11 @@ static ssize_t simulate_irq_store(struct device *dev, struct device_attribute *a
 {
 	struct fpc1020_dev *fpc = dev_get_drvdata(dev);
 
+	if (!fpc)
+		return -ENODEV;
 	pm_wakeup_event(fpc->dev, 1000);
 	sysfs_notify(&fpc->dev->kobj, NULL, "irq");
+	sysfs_notify(&fpc->dev->kobj, NULL, "finger_irq");
 	return count;
 }
 static DEVICE_ATTR_WO(simulate_irq);
@@ -450,6 +453,8 @@ static ssize_t power_cfg_show(struct device *dev, struct device_attribute *attr,
 {
 	struct fpc1020_dev *fpc = dev_get_drvdata(dev);
 
+	if (!fpc)
+		return -ENODEV;
 	return sysfs_emit(buf, "%d\n", READ_ONCE(fpc->power_cfg) ? 1 : 0);
 }
 
@@ -459,6 +464,8 @@ static ssize_t power_cfg_store(struct device *dev, struct device_attribute *attr
 	struct fpc1020_dev *fpc = dev_get_drvdata(dev);
 	unsigned int val;
 
+	if (!fpc)
+		return -ENODEV;
 	if (kstrtouint(buf, 0, &val))
 		return -EINVAL;
 

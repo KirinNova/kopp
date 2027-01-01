@@ -785,17 +785,20 @@ static ssize_t input_suspend_store(struct device *dev, struct device_attribute *
 				   const char *buf, size_t count)
 {
 	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+	unsigned int val;
 
 	if (!b)
 		return -ENODEV;
-	unsigned int val;
-
 	if (kstrtouint(buf, 0, &val))
 		return -EINVAL;
 	WRITE_ONCE(b->input_suspend, !!val);
 	regmap_update_bits(b->regmap, SMB5_USBIN_CMD_IL,
 			   SMB5_USBIN_SUSPEND_BIT,
 			   val ? SMB5_USBIN_SUSPEND_BIT : 0);
+	if (b->batt_psy)
+		power_supply_changed(b->batt_psy);
+	if (b->usb_psy)
+		power_supply_changed(b->usb_psy);
 	return count;
 }
 static DEVICE_ATTR_RW(input_suspend);
@@ -814,10 +817,10 @@ static ssize_t night_charging_store(struct device *dev, struct device_attribute 
 				    const char *buf, size_t count)
 {
 	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+	unsigned int val;
 
 	if (!b)
 		return -ENODEV;
-	unsigned int val;
 
 	if (kstrtouint(buf, 0, &val))
 		return -EINVAL;
@@ -840,10 +843,10 @@ static ssize_t smart_batt_store(struct device *dev, struct device_attribute *att
 				const char *buf, size_t count)
 {
 	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+	unsigned int val;
 
 	if (!b)
 		return -ENODEV;
-	unsigned int val;
 
 	if (kstrtouint(buf, 0, &val))
 		return -EINVAL;
@@ -884,11 +887,11 @@ static DEVICE_ATTR_RO(typec_mode);
 static ssize_t real_type_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+	bool pd_active = false;
+	int pd_uv = 0, pd_ua = 0;
 
 	if (!b)
 		return -ENODEV;
-	bool pd_active = false;
-	int pd_uv = 0, pd_ua = 0;
 
 	if (!pm8150b_usb_online(b))
 		return sysfs_emit(buf, "Unknown\n");
@@ -922,10 +925,10 @@ static ssize_t pd_authentication_store(struct device *dev, struct device_attribu
 				       const char *buf, size_t count)
 {
 	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+	unsigned int val;
 
 	if (!b)
 		return -ENODEV;
-	unsigned int val;
 
 	if (kstrtouint(buf, 0, &val))
 		return -EINVAL;
@@ -974,10 +977,10 @@ static ssize_t authentic_store(struct device *dev, struct device_attribute *attr
 			       const char *buf, size_t count)
 {
 	struct pm8150b_batt *b = pm8150b_from_psy_dev(dev);
+	unsigned int val;
 
 	if (!b)
 		return -ENODEV;
-	unsigned int val;
 
 	if (kstrtouint(buf, 0, &val))
 		return -EINVAL;

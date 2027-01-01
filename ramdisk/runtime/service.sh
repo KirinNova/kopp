@@ -16,6 +16,7 @@ mkdir /dev/.alioth_svc_lock 2>/dev/null || exit 0
 LOG=/data/local/tmp/alioth_runtime_svc.log
 echo "=== alioth_ack618 runtime service.sh on $(uname -r) ===" > "$LOG"
 chmod 0644 "$LOG" 2>/dev/null || true
+log_sync() { echo "$1" >> "$LOG"; sync 2>/dev/null || true; }
 
 # Keep DWC3 USB runtime PM awake early so ADB stays connected during boot
 keep_usb_awake() {
@@ -30,6 +31,8 @@ for _t in $(seq 1 30); do
     [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && break
     sleep 2
 done
+
+log_sync "[STEP] sys.boot_completed=$(getprop sys.boot_completed 2>/dev/null)"
 
 # Post-boot MGLRU, uclamp, FastRPC symlinks, and CS35L41 speaker mixer init
 [ -w /sys/kernel/mm/lru_gen/enabled ] && echo y > /sys/kernel/mm/lru_gen/enabled 2>/dev/null || true
@@ -65,57 +68,58 @@ done
     fi
 ) &
 
-# Bring up ADSP remoteproc only; keep cdsp & slpi deferred until HyperOS 4 TZ/XPU
-# PIL layout is verified from device vendor_boot/ELF headers (starting cdsp/slpi with
-# mismatched TZ regions triggers an XPU violation and reboots into Fastboot).
-if [ -r /vendor/firmware_mnt/image/adsp.mdt ]; then
-    mkdir -p /dev/alioth_fw 2>/dev/null || true
-    for _afw in /vendor/firmware_mnt/image/adsp.mdt /vendor/firmware_mnt/image/adsp.b*; do
-        [ -r "$_afw" ] || continue
-        ln -sf "$_afw" "/dev/alioth_fw/$(basename "$_afw")" 2>/dev/null || true
-    done
-    [ -w /sys/module/firmware_class/parameters/path ] && \
-        echo /dev/alioth_fw > /sys/module/firmware_class/parameters/path 2>/dev/null || true
-fi
-for rp in /sys/class/remoteproc/remoteproc*; do
-    [ -r "$rp/name" ] || continue
-    if [ "$(cat "$rp/name" 2>/dev/null)" = "adsp" ]; then
-        if [ "$(cat "$rp/state" 2>/dev/null)" = "offline" ]; then
-            echo start > "$rp/state" 2>>"$LOG" || true
-            echo "Started ADSP remoteproc ($rp): state=$(cat "$rp/state" 2>/dev/null)" >> "$LOG"
-            for _a in 1 2 3 4 5 6 7 8; do
-                if grep -q '[0-9]' /proc/asound/cards 2>/dev/null; then
-                    echo "Soundcard online after ADSP boot: $(cat /proc/asound/cards 2>/dev/null | tr '\n' ' ')" >> "$LOG"
-                    setprop ctl.restart vendor.audio-hal 2>/dev/null || true
-                    setprop ctl.restart audioserver 2>/dev/null || true
-                    break
-                fi
-                sleep 1
-            done
-        fi
-        break
+# Bring up ADSP remoteproc in a staggered post-desktop subshell (sleep 8s) with
+# sync'd checkpoints so desktop + ADB stabilize first; cdsp & slpi remain deferred.
+(
+    sleep 8
+    if [ -r /vendor/firmware_mnt/image/adsp.mdt ]; then
+        mkdir -p /dev/alioth_fw 2>/dev/null || true
+        for _afw in /vendor/firmware_mnt/image/adsp.mdt /vendor/firmware_mnt/image/adsp.b*; do
+            [ -r "$_afw" ] || continue
+            ln -sf "$_afw" "/dev/alioth_fw/$(basename "$_afw")" 2>/dev/null || true
+        done
+        [ -w /sys/module/firmware_class/parameters/path ] && \
+            echo /dev/alioth_fw > /sys/module/firmware_class/parameters/path 2>/dev/null || true
     fi
-done
+    for rp in /sys/class/remoteproc/remoteproc*; do
+        [ -r "$rp/name" ] || continue
+        if [ "$(cat "$rp/name" 2>/dev/null)" = "adsp" ]; then
+            if [ "$(cat "$rp/state" 2>/dev/null)" = "offline" ]; then
+                log_sync "[STEP] starting ADSP remoteproc ($rp)"
+                echo start > "$rp/state" 2>>"$LOG" || true
+                log_sync "[STEP] ADSP remoteproc ($rp) state=$(cat "$rp/state" 2>/dev/null)"
+                for _a in 1 2 3 4 5 6 7 8; do
+                    if grep -q '[0-9]' /proc/asound/cards 2>/dev/null; then
+                        log_sync "Soundcard online after ADSP boot: $(cat /proc/asound/cards 2>/dev/null | tr '\n' ' ')"
+                        setprop ctl.restart vendor.audio-hal 2>/dev/null || true
+                        setprop ctl.restart audioserver 2>/dev/null || true
+                        break
+                    fi
+                    sleep 1
+                done
+            fi
+            break
+        fi
+    done
 
-# Label the real per-domain FastRPC nodes AFTER DSPs come online (so newly created
-# /dev/adsprpc-smd*, /dev/cdsprpc-smd*, /dev/sdsprpc-smd* receive qdsp_device).
-for dev in adsprpc-smd adsprpc-smd-secure sdsprpc-smd sdsprpc-smd-secure \
-           cdsprpc-smd cdsprpc-smd-secure mdsprpc-smd mdsprpc-smd-secure; do
-    [ -c "/dev/$dev" ] || continue
-    chmod 0666 "/dev/$dev" 2>/dev/null || true
-    chcon u:object_r:qdsp_device:s0 "/dev/$dev" 2>/dev/null || true
-done
+    for dev in adsprpc-smd adsprpc-smd-secure sdsprpc-smd sdsprpc-smd-secure \
+               cdsprpc-smd cdsprpc-smd-secure mdsprpc-smd mdsprpc-smd-secure; do
+        [ -c "/dev/$dev" ] || continue
+        chmod 0666 "/dev/$dev" 2>/dev/null || true
+        chcon u:object_r:qdsp_device:s0 "/dev/$dev" 2>/dev/null || true
+    done
 
-if command -v tinymix >/dev/null 2>&1; then
-    tinymix 'LCV DSP1 Preload Switch' 1 2>>"$LOG" || true
-    tinymix 'RCV DSP1 Preload Switch' 1 2>>"$LOG" || true
-    tinymix 'LCV PCM Source' 'DSP' 2>>"$LOG" || true
-    tinymix 'RCV PCM Source' 'DSP' 2>>"$LOG" || true
-    tinymix 'LCV Digital PCM Volume' 817 2>>"$LOG" || true
-    tinymix 'RCV Digital PCM Volume' 817 2>>"$LOG" || true
-    tinymix 'LCV Analog PCM Volume' 12 2>>"$LOG" || true
-    tinymix 'RCV Analog PCM Volume' 12 2>>"$LOG" || true
-fi
+    if command -v tinymix >/dev/null 2>&1; then
+        tinymix 'LCV DSP1 Preload Switch' 1 2>>"$LOG" || true
+        tinymix 'RCV DSP1 Preload Switch' 1 2>>"$LOG" || true
+        tinymix 'LCV PCM Source' 'DSP' 2>>"$LOG" || true
+        tinymix 'RCV PCM Source' 'DSP' 2>>"$LOG" || true
+        tinymix 'LCV Digital PCM Volume' 817 2>>"$LOG" || true
+        tinymix 'RCV Digital PCM Volume' 817 2>>"$LOG" || true
+        tinymix 'LCV Analog PCM Volume' 12 2>>"$LOG" || true
+        tinymix 'RCV Analog PCM Volume' 12 2>>"$LOG" || true
+    fi
+) &
 
 # Bring up SDX55M 5G modem Mission Mode (AMSS) in background after ADSP is online
 # Uses stock /vendor/bin/ks directly (kernel wwan_core.c splits >32 KiB writes natively)
@@ -277,9 +281,11 @@ fi
     fi
 ) &
 
-# Bring up Venus hardware video codec in an isolated post-boot subshell (split venus.mdt + venus.bXX)
+# Bring up Venus hardware video codec in an isolated post-desktop subshell (sleep 14s)
 (
+    sleep 14
     if [ -r /vendor/firmware_mnt/image/venus.mdt ] && [ -d /sys/bus/platform/devices/aa00000.video-codec ] && [ ! -d /sys/bus/platform/drivers/qcom-venus/aa00000.video-codec ]; then
+        log_sync "[STEP] binding qcom-venus (aa00000.video-codec)"
         mkdir -p /dev/alioth_fw 2>/dev/null || true
         for _vfw in /vendor/firmware_mnt/image/venus.mdt /vendor/firmware_mnt/image/venus.b*; do
             [ -r "$_vfw" ] || continue
@@ -288,7 +294,7 @@ fi
         [ -w /sys/module/firmware_class/parameters/path ] && \
             echo /dev/alioth_fw > /sys/module/firmware_class/parameters/path 2>/dev/null || true
         if echo aa00000.video-codec > /sys/bus/platform/drivers/qcom-venus/bind 2>>"$LOG"; then
-            echo "Rebound qcom-venus (aa00000.video-codec) post-boot" >> "$LOG"
+            log_sync "[STEP] Rebound qcom-venus (aa00000.video-codec) post-boot"
             for _vdev in /dev/video*; do
                 [ -c "$_vdev" ] || continue
                 chmod 0666 "$_vdev" 2>/dev/null || true
@@ -306,8 +312,15 @@ fi
     fi
 ) &
 
-# Bring up Spectra 480 CamX (camera.ko) in an isolated post-boot subshell after desktop/ADB are up
+# Spectra 480 CamX (camera.ko) is gated behind /data/local/tmp/enable_camera_ko because
+# 189174d cam_cci probe causes a hard SoC freeze -> Fastboot reboot on HyperOS 4.
 (
+    if [ ! -e /data/local/tmp/enable_camera_ko ]; then
+        log_sync "[STEP] camera.ko deferred (touch /data/local/tmp/enable_camera_ko to test)"
+        exit 0
+    fi
+    sleep 20
+    log_sync "[STEP] loading camera.ko (opt-in)"
     if [ ! -r /dev/alioth_fw/CAMERA_ICP.elf ]; then
         mkdir -p /dev/alioth_fw 2>/dev/null || true
         for _icp in /vendor/firmware/CAMERA_ICP.elf /vendor/firmware_mnt/image/CAMERA_ICP.elf /vendor/firmware/CAMERA_ICP_170.elf; do
@@ -429,4 +442,4 @@ fi
 # Re-assert DWC3 runtime PM awake after boot_completed so ADB stays connected
 keep_usb_awake
 
-echo "=== alioth_ack618 runtime service.sh done ===" >> "$LOG"
+log_sync "=== alioth_ack618 runtime service.sh done ==="
